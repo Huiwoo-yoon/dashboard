@@ -9,3 +9,4 @@ dist
 !.env.local.example
 *.local.sql
 scripts/news-cache.json
+scripts/watchdog-state.json

@@ -2,7 +2,7 @@
 # 맥미니에 실행 일정 등록 (launchd, 로그인 사용자 기준)
 #   뉴스 제목 모으기: 매일 06:30 (화면 표시 없음) / 주간 소식: 매주 금요일 07:00 / 식단 분석: 매일 23:00
 #   주간 건강 리포트: 매주 월요일 07:15 (지난 월~일) / 검진 인사이트: 30분마다 변경·요청 확인
-#   붙여넣기 AI 정리(worker): 계속 실행, 1분마다 확인
+#   붙여넣기 AI 정리(worker): 계속 실행, 1분마다 확인 / DB 감시(watchdog): 10분마다, 멈췄으면 프로젝트 재시작
 #   경제 동향: 매일 07:30(미국 장 마감 후)·16:30(국내 장 마감 후) 전체 갱신 + 30분마다 새로 추가한 종목만 채우기
 #   시간은 맨 아래 숫자만 바꾸고 다시 실행
 # 잠자기 중이었다면 깨어난 직후 한 번 실행된다. 해제: scripts/uninstall-launchd.sh
@@ -73,6 +73,7 @@ PLIST
 # 30분마다 조용히 확인 (할 일이 없으면 바로 끝남)
 make_every com.dashboard.market-new market 1800 market --missing   # 새로 추가한 종목만
 make_every com.dashboard.checkup checkup 1800 checkup              # 검진 기록·메모 변경, 화면의 '다시 분석'
+make_every com.dashboard.watchdog watchdog 600 watchdog            # DB 감시 (정상이면 로그 없음)
 
 # 계속 도는 작업: 붙여넣은 검사 결과·아플 때 메모를 1분마다 확인해 AI로 정리 (죽으면 launchd가 다시 띄움)
 cat > "$AGENTS/com.dashboard.worker.plist" <<PLIST

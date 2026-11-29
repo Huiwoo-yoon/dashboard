@@ -7,6 +7,7 @@
 //   node scripts/daily.mjs health  주간 건강 리포트: 지난 월~일 식단·운동·체중 평가 (매주 월요일, --week 2026-11-09 로 특정 주)
 //   node scripts/daily.mjs checkup 건강검진 AI 인사이트 (기록·메모가 바뀌었거나 화면에서 요청했을 때만, 30분마다 확인. --force: 무조건)
 //   node scripts/daily.mjs worker  계속 돌며 1분마다 붙여넣은 검사 결과·아플 때 메모를 AI로 정리 (launchd KeepAlive)
+//   node scripts/daily.mjs watchdog DB가 멈췄는지 확인하고 멈췄으면 Supabase 프로젝트 재시작 (10분마다)
 //   node scripts/daily.mjs all
 // 설정: scripts/.env.local (git에 올라가지 않음) — 아래 ENV 항목 참고
 
@@ -33,6 +34,7 @@ const ENV = {
   GEMINI_PARSE_MODEL: process.env.GEMINI_PARSE_MODEL || 'gemini-3.8-flash', // 붙여넣은 결과지 정리 (정확도 우선)
   DASH_USER_EMAIL: process.env.DASH_USER_EMAIL, // 비우면 dash_ 데이터의 주인을 자동으로 찾음
   MEAL_CONTEXT: process.env.MEAL_CONTEXT || '', // 인사이트에 반영할 내 상황 (선택)
+  SUPABASE_ACCESS_TOKEN: process.env.SUPABASE_ACCESS_TOKEN, // watchdog의 프로젝트 재시작용 (선택)
 };
 const DRY = process.argv.includes('--dry-run'); // 뉴스 피드만 받아 보고 끝 (키 불필요)
 for (const k of DRY ? [] : ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'GEMINI_API_KEY']) {
@@ -845,11 +847,66 @@ ${workoutLines.join('\n')}
   log(`[health] 저장: ${report.headline}`);
 }
 
+// ---------- DB 감시 ----------
+// 무료 인스턴스는 메모리 예약이 한도(1.4GB)를 넘으면 DB가 멈춘다 (2026-11-16, 11-29 장애).
+// 10분마다 가벼운 조회 한 번. 30초 간격 세 번 모두 실패하면 Management API로 프로젝트를 재시작한다.
+const WATCH_STATE = join(here, 'watchdog-state.json'); // git 제외
+
+async function dbAlive() {
+  try {
+    const r = await fetch(`${ENV.SUPABASE_URL}/rest/v1/dash_todos?select=id&limit=1`, {
+      headers: { apikey: ENV.SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${ENV.SUPABASE_SERVICE_ROLE_KEY}` },
+      signal: AbortSignal.timeout(20000),
+    });
+    return r.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function runWatchdog() {
+  const state = existsSync(WATCH_STATE) ? JSON.parse(readFileSync(WATCH_STATE, 'utf8')) : {};
+  const save = () => writeFileSync(WATCH_STATE, JSON.stringify(state));
+  for (let i = 0; i < 3; i++) {
+    if (await dbAlive()) {
+      if (state.restartedAt && !state.recoveredAt) {
+        state.recoveredAt = new Date().toISOString();
+        save();
+        log('[watchdog] 재시작 후 DB 응답 확인');
+      }
+      return;
+    }
+    if (i < 2) await sleep(30000);
+  }
+  // 재시작은 몇 분 걸린다. 30분 안에 다시 재시작하지 않는다.
+  if (state.restartedAt && Date.now() - Date.parse(state.restartedAt) < 30 * 60000) {
+    log('[watchdog] DB 응답 없음 — 재시작한 지 30분이 안 돼 기다림');
+    return;
+  }
+  if (!ENV.SUPABASE_ACCESS_TOKEN) {
+    log('[watchdog] DB 응답 없음 — SUPABASE_ACCESS_TOKEN 이 없어 재시작하지 못함. 대시보드에서 직접 재시작하세요');
+    return;
+  }
+  const ref = new URL(ENV.SUPABASE_URL).hostname.split('.')[0];
+  const r = await fetch(`https://api.supabase.com/v1/projects/${ref}/restart`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${ENV.SUPABASE_ACCESS_TOKEN}` },
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!r.ok) throw new Error(`[watchdog] 재시작 요청 실패 ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  state.restartedAt = new Date().toISOString();
+  delete state.recoveredAt;
+  save();
+  log('[watchdog] DB 응답 없음 — 프로젝트 재시작 요청함');
+}
+
 // ---------- 실행 ----------
 const cmd = process.argv[2] || 'all';
 try {
   if (cmd === 'collect') {
     await runCollect();
+  } else if (cmd === 'watchdog') {
+    await runWatchdog(); // DB가 멈춰 있어도 돌아야 하므로 사용자 조회 전에
   } else {
     const userId = DRY ? null : await resolveUserId();
     if ((cmd === 'meals' || cmd === 'all') && !DRY) await runMeals(userId);
@@ -862,7 +919,7 @@ try {
       await runHealth(userId, i > 0 ? process.argv[i + 1] : null);
     }
   }
-  if (!(cmd === 'market' && process.argv.includes('--missing')) && !(cmd === 'checkup' && !process.argv.includes('--force'))) log('[done]', cmd);
+  if (!(cmd === 'market' && process.argv.includes('--missing')) && !(cmd === 'checkup' && !process.argv.includes('--force')) && cmd !== 'watchdog') log('[done]', cmd);
 } catch (e) {
   console.error(new Date().toISOString(), '[error]', e.message);
   process.exit(1);
