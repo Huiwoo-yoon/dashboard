@@ -4,7 +4,7 @@
   { "id": "clinic-homepage", "name": "병원 홈페이지 리뉴얼", "description": "리서치 브리프와 새 사이트 시안 작업", "url": "", "category": "기타", "icon": "🏥", "status": "개발중" },
   { "id": "health-record", "name": "건강 기록 관리", "description": "검사 수치 입력·조회 + AI 건강 코치", "url": "", "category": "앱", "icon": "❤️", "status": "개발중" },
   { "id": "daily-menu", "name": "오늘의 식단 추천", "description": "하루 3끼 자동 추천, 수락·거절로 취향 학습", "url": "", "category": "앱", "icon": "🍱", "status": "개발중" },
-  { "id": "recipe-book", "name": "레시피 북", "description": "검색·태그·별점·사진 + Gemini로 새 레시피 만들기 (Tailscale 연결 필요)", "url": "https://macmini-m1.tailb3fe88.ts.net:8443", "category": "앱", "icon": "🍸", "status": "사용중" },
+  { "id": "recipe-book", "name": "레시피 북", "description": "검색·태그·별점·사진 + Gemini로 새 레시피 만들기", "url": "https://huiwoo-yoon.github.io/recipe-book/", "category": "앱", "icon": "🍸", "status": "사용중" },
   { "id": "live-chat", "name": "Chippy 음성 친구", "description": "아이와 음성으로 대화하는 AI 친구 + 부모 리포트", "url": "", "category": "앱", "icon": "🐿️", "status": "개발중" },
   { "id": "parking-card", "name": "주차 연락 카드", "description": "차량 QR 스캔 → 차주에게 푸시 알림", "url": "", "category": "앱", "icon": "🚗", "status": "사용중" },
   { "id": "news-insight-bot", "name": "경제 뉴스 인사이트 봇", "description": "국내외 경제 뉴스 주간 수집·분석 리포트", "url": "", "category": "앱", "icon": "📰", "status": "사용중" },
