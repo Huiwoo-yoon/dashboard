@@ -21,8 +21,12 @@ export interface FinBalance {
 
 export interface FinItem {
   name: string;
-  amount: number;
+  amount: number | null; // 비어 있으면 이 달에 아직 안 적은 변동 항목
+  fixed?: boolean; // 고정 지출: 다음 달 입력 칸에 금액까지 채워 둔다
 }
+
+/** 이 달부터 balance(수입 − 전월 지출 − 적립 목표)를 잔액으로 0부터 쌓는다 */
+export const BALANCE_FROM = '2027-01-01';
 
 export interface FinMonth {
   month: string;

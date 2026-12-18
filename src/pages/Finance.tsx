@@ -11,6 +11,7 @@ import {
   type FinInsight,
   type FinKind,
   type FinMonth,
+  BALANCE_FROM,
 } from '../api/finance';
 import { todaySeoul } from '../lib/date';
 import { PageHeader, ErrorBanner, EmptyState, Panel, StatTile, errMsg } from '../components/ui';
@@ -42,6 +43,7 @@ function short(v: number): string {
 const signed = (v: number, f: (n: number) => string = short) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${f(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? 'rise' : v < 0 ? 'fall' : 'flat');
 
+const DEFAULT_TARGET = 6_900_000; // 적립 목표 기본값 (지난달 값이 있으면 그것을 쓴다)
 const monthOf = (d: string) => `${d.slice(0, 7)}-01`;
 const monthLabel = (m: string) => `${Number(m.slice(0, 4))}년 ${Number(m.slice(5, 7))}월`;
 const monthSec = (m: string) => Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1, 15) / 1000;
@@ -106,18 +108,19 @@ export default function Finance() {
   // 비중의 분모: 대출을 빼기 전 자산 총액
   const gross = Object.entries(cur).reduce((s, [id, v]) => s + (accById[id] && accById[id].kind !== 'debt' ? v : 0), 0);
 
-  // 적립 목표 대비 차이를 누적 (+면 부족)
+  // balance = 수입 − 전월 지출 − 적립 목표. 잔액은 balance를 쌓은 것 (BALANCE_FROM에서 0부터 다시)
   const flowRows = useMemo(() => {
     let acc = 0;
     return months.map((m) => {
-      const balance = m.income != null && m.expense != null ? m.income - m.expense : null;
-      const gap = m.reserve_target != null && balance != null ? m.reserve_target - balance : null;
-      if (gap != null) acc += gap;
-      return { ...m, balance, gap, cumulative: m.reserve_target != null ? acc : null };
+      if (m.month === BALANCE_FROM) acc = 0;
+      const balance = m.income != null && m.expense != null ? m.income - m.expense - (m.reserve_target ?? 0) : null;
+      // 적립 목표를 정하지 않았던 달(2025년 초반)은 잔액에 넣지 않는다 (시트와 같게)
+      const counted = balance != null && m.reserve_target != null;
+      if (counted) acc += balance;
+      return { ...m, balance, cumulative: counted ? acc : null };
     });
   }, [months]);
   const lastFlow = fromEnd(flowRows.filter((f) => f.balance != null), 1);
-  const lastCum = fromEnd(flowRows.filter((f) => f.cumulative != null), 1);
 
   const points = totals.map(([m, t]) => [monthSec(m), series === 'net' ? t.net : t.fin] as [number, number]);
   const trend = points.length > 1 ? points[points.length - 1][1] - points[0][1] : 0;
@@ -186,14 +189,14 @@ export default function Finance() {
               foot={latest && prev ? <span className={tone(latest[1].fin - prev[1].fin)}>전월 대비 {signed(latest[1].fin - prev[1].fin)}</span> : '부동산 제외, 대출 차감'}
             />
             <StatTile
-              label={lastFlow ? `${Number(lastFlow.month.slice(5, 7))}월 잔액` : '이번 달 잔액'}
-              value={lastFlow ? short(lastFlow.balance!) : '—'}
-              foot={lastFlow && `수입 ${short(lastFlow.income!)} · 지출 ${short(lastFlow.expense!)}`}
+              label={lastFlow ? `${Number(lastFlow.month.slice(5, 7))}월 balance` : '이번 달 balance'}
+              value={lastFlow ? <span className={tone(lastFlow.balance!)}>{signed(lastFlow.balance!)}</span> : '—'}
+              foot={lastFlow && `수입 ${short(lastFlow.income!)} − 지출 ${short(lastFlow.expense!)} − 적립 ${short(lastFlow.reserve_target ?? 0)}`}
             />
             <StatTile
-              label="적립 누적"
-              value={lastCum ? short(Math.abs(lastCum.cumulative!)) : '—'}
-              foot={lastCum ? <span className={lastCum.cumulative! > 0 ? 'fall' : 'rise'}>{lastCum.cumulative! > 0 ? '목표보다 부족' : '목표보다 여유'}</span> : '적립 목표를 정하면 표시'}
+              label="잔액"
+              value={lastFlow?.cumulative != null ? <span className={tone(lastFlow.cumulative)}>{signed(lastFlow.cumulative)}</span> : '—'}
+              foot={lastFlow && lastFlow.month >= BALANCE_FROM ? `${monthLabel(BALANCE_FROM)}부터 balance 합계` : `${monthLabel(BALANCE_FROM)}부터 0에서 다시 시작`}
             />
           </div>
 
@@ -258,11 +261,11 @@ export default function Finance() {
           )}
 
           {flowRows.length > 0 && (
-            <Panel title="월별 수입·지출" subtitle="잔액 = 수입 − 전월 지출 · 누적은 적립 목표보다 부족하면 +, 여유면 −. 줄을 누르면 내역" flush>
+            <Panel title="월별 수입·지출" subtitle={`balance = 수입 − 전월 지출 − 적립 목표 · 잔액은 balance 합계 (${monthLabel(BALANCE_FROM)}부터 0에서 시작) · 줄을 누르면 내역`} flush>
               <div className="table-scroll">
                 <table className="lab-table fin-table">
                   <thead>
-                    <tr><th>월</th><th>수입</th><th>전월 지출</th><th>잔액</th><th>적립 목표</th><th>목표 대비</th><th>누적</th></tr>
+                    <tr><th>월</th><th>수입</th><th>전월 지출</th><th>적립 목표</th><th>balance</th><th>잔액</th></tr>
                   </thead>
                   <tbody>
                     {[...flowRows].reverse().map((f) => (
@@ -313,7 +316,7 @@ function FlowRow({
   open,
   onToggle,
 }: {
-  f: FinMonth & { balance: number | null; gap: number | null; cumulative: number | null };
+  f: FinMonth & { balance: number | null; cumulative: number | null };
   open: boolean;
   onToggle: () => void;
 }) {
@@ -325,18 +328,17 @@ function FlowRow({
         <th>{monthLabel(f.month)}{hasDetail && <small>{open ? '접기' : f.memo ? '내역·메모' : '내역'}</small>}</th>
         <td>{n(f.income)}</td>
         <td>{n(f.expense)}</td>
-        <td className={f.balance != null ? tone(f.balance) : ''}>{n(f.balance)}</td>
         <td className="muted">{n(f.reserve_target)}</td>
-        <td className={f.gap != null ? tone(-f.gap) : ''}>{f.gap == null ? '' : signed(-f.gap, (v) => v.toLocaleString('ko-KR'))}</td>
-        <td className={f.cumulative != null ? tone(-f.cumulative) : ''}>{f.cumulative == null ? '' : f.cumulative.toLocaleString('ko-KR')}</td>
+        <td className={f.balance != null ? tone(f.balance) : ''}>{f.balance == null ? '' : signed(f.balance, (v) => v.toLocaleString('ko-KR'))}</td>
+        <td className={f.cumulative != null ? tone(f.cumulative) : ''}>{f.cumulative == null ? '' : signed(f.cumulative, (v) => v.toLocaleString('ko-KR'))}</td>
       </tr>
       {open && (
         <tr className="fin-detail">
-          <td colSpan={7}>
+          <td colSpan={6}>
             {f.items.length > 0 && (
               <div className="chips">
-                {f.items.map((it, i) => (
-                  <span key={i} className="chip">{it.name} <b>{it.amount.toLocaleString('ko-KR')}</b></span>
+                {f.items.filter((it) => it.amount != null).map((it, i) => (
+                  <span key={i} className="chip">{it.name} <b>{it.amount!.toLocaleString('ko-KR')}</b></span>
                 ))}
               </div>
             )}
@@ -367,7 +369,7 @@ function MonthEditor({
   const [month, setMonth] = useState(monthOf(todaySeoul()));
   const [amounts, setAmounts] = useState<Record<string, string>>({});
   const [flow, setFlow] = useState({ income: '', expense: '', target: '', memo: '' });
-  const [items, setItems] = useState<{ name: string; amount: string }[]>([]);
+  const [items, setItems] = useState<{ name: string; amount: string; fixed: boolean }[]>([]);
   const [prefilled, setPrefilled] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [adding, setAdding] = useState({ category: '', name: '', kind: 'financial' as FinKind });
@@ -385,13 +387,24 @@ function MonthEditor({
     setFlow({
       income: same?.income != null ? same.income.toLocaleString('ko-KR') : '',
       expense: same?.expense != null ? same.expense.toLocaleString('ko-KR') : '',
-      target: fs?.reserve_target != null ? fs.reserve_target.toLocaleString('ko-KR') : '',
+      target: (fs?.reserve_target ?? DEFAULT_TARGET).toLocaleString('ko-KR'),
       memo: same?.memo ?? '',
     });
-    setItems((fs?.items ?? []).map((i: { name: string; amount: number }) => ({ name: i.name, amount: i.amount.toLocaleString('ko-KR') })));
+    // 새 달: 고정 지출은 금액까지, 변동 지출(카드값 등)은 이름만 채운다
+    setItems(
+      (fs?.items ?? []).map((i) => ({
+        name: i.name,
+        amount: i.amount != null && (same || i.fixed) ? i.amount.toLocaleString('ko-KR') : '',
+        fixed: !!i.fixed,
+      })),
+    );
     setPrefilled(has || same ? null : src ? monthLabel(src) : null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month, balances, months]); // accounts는 빼 둔다: 숨기기·추가할 때 입력 중인 값이 지워지지 않도록
+
+  // 지출 내역이 있으면 전월 지출은 그 합계
+  const expense = items.length > 0 ? items.reduce((t, i) => t + (parseWon(i.amount) ?? 0), 0) : parseWon(flow.expense);
+  const balance = parseWon(flow.income) != null && expense != null ? parseWon(flow.income)! - expense - (parseWon(flow.target) ?? 0) : null;
 
   const visible = accounts.filter((a) => !a.archived || amounts[a.id]);
   const hidden = accounts.filter((a) => a.archived && !amounts[a.id]);
@@ -405,9 +418,9 @@ function MonthEditor({
         Object.fromEntries(accounts.map((a) => [a.id, parseWon(amounts[a.id] ?? '')])),
         {
           income: parseWon(flow.income),
-          expense: parseWon(flow.expense),
+          expense,
           reserve_target: parseWon(flow.target),
-          items: items.map((i) => ({ name: i.name.trim(), amount: parseWon(i.amount) })).filter((i): i is { name: string; amount: number } => !!i.name && i.amount != null),
+          items: items.filter((i) => i.name.trim()).map((i) => ({ name: i.name.trim(), amount: parseWon(i.amount), fixed: i.fixed })),
           memo: flow.memo.trim() || null,
         },
       );
@@ -493,23 +506,35 @@ function MonthEditor({
         <h3 className="sub-title">수입·지출 (원)</h3>
         <div className="field-grid">
           <label className="field-label">이 달 수입<input inputMode="numeric" value={flow.income} onChange={(e) => setFlow({ ...flow, income: typeWon(e.target.value) })} /></label>
-          <label className="field-label">전월 지출<input inputMode="numeric" value={flow.expense} onChange={(e) => setFlow({ ...flow, expense: typeWon(e.target.value) })} /></label>
+          {items.length > 0 ? (
+            <div className="field-label">전월 지출<strong>{won(expense ?? 0)}</strong><small className="muted">아래 지출 내역 합계</small></div>
+          ) : (
+            <label className="field-label">전월 지출<input inputMode="numeric" value={flow.expense} onChange={(e) => setFlow({ ...flow, expense: typeWon(e.target.value) })} /></label>
+          )}
           <label className="field-label">적립 목표<input inputMode="numeric" value={flow.target} placeholder="세금·상환 등 매달 따로 모을 돈" onChange={(e) => setFlow({ ...flow, target: typeWon(e.target.value) })} /></label>
-          {parseWon(flow.income) != null && parseWon(flow.expense) != null && (
-            <div className="field-label">잔액<strong>{won(parseWon(flow.income)! - parseWon(flow.expense)!)}</strong></div>
+          {parseWon(flow.income) != null && expense != null && (
+            <div className="field-label">
+              balance
+              <strong className={tone(balance!)}>{signed(balance!, won)}</strong>
+              <small className="muted">수입 − 전월 지출 − 적립 목표</small>
+            </div>
           )}
         </div>
 
-        <h3 className="sub-title">고정 지출 내역 <span className="muted small">(선택, 지난달 항목을 채워 둠)</span></h3>
+        <h3 className="sub-title">지출 내역 <span className="muted small">(고정은 다음 달에 금액까지, 나머지는 이름만 채워 둠)</span></h3>
         <div className="fin-items">
           {items.map((it, i) => (
             <div key={i} className="fin-item">
               <input value={it.name} placeholder="이름" maxLength={40} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-              <input inputMode="numeric" value={it.amount} placeholder="금액" onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, amount: typeWon(e.target.value) } : x)))} />
+              <input inputMode="numeric" value={it.amount} placeholder={it.fixed ? '금액' : '이번 달 금액'} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, amount: typeWon(e.target.value) } : x)))} />
+              <label className="fin-fixed" title="고정 지출이면 다음 달에도 같은 금액을 채워 둡니다">
+                <input type="checkbox" checked={it.fixed} onChange={(e) => setItems(items.map((x, j) => (j === i ? { ...x, fixed: e.target.checked } : x)))} />
+                고정
+              </label>
               <button type="button" className="icon-btn" aria-label="지우기" onClick={() => setItems(items.filter((_, j) => j !== i))}><Icon name="close" size={16} /></button>
             </div>
           ))}
-          <button type="button" className="link-btn small" onClick={() => setItems([...items, { name: '', amount: '' }])}>+ 내역 추가</button>
+          <button type="button" className="link-btn small" onClick={() => setItems([...items, { name: '', amount: '', fixed: false }])}>+ 내역 추가</button>
         </div>
 
         <label className="field-label">

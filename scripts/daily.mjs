@@ -935,11 +935,14 @@ async function runFinance(userId, force) {
     const fin = net - (cats['부동산'] ?? 0);
     return `${m}: 순자산 ${man(net)}, 금융자산(대출 차감) ${man(fin)} | ${Object.entries(cats).map(([k, v]) => `${k} ${man(v)}`).join(', ')}`;
   });
+  // 화면(src/pages/Finance.tsx)과 같은 계산: balance = 수입 − 전월 지출 − 적립 목표, 잔액은 2027-01부터 0에서 다시 쌓는다
   let cum = 0;
   const flowLines = months.map((f) => {
-    const bal = f.income != null && f.expense != null ? f.income - f.expense : null;
-    if (f.reserve_target != null && bal != null) cum += f.reserve_target - bal;
-    return `${f.month.slice(0, 7)}: 수입 ${f.income != null ? man(f.income) : '-'}, 전월 지출 ${f.expense != null ? man(f.expense) : '-'}, 잔액 ${bal != null ? man(bal) : '-'}${f.reserve_target != null ? `, 적립 목표 ${man(f.reserve_target)}, 목표 대비 누적 ${cum > 0 ? `${man(cum)} 부족` : `${man(-cum)} 여유`}` : ''}`;
+    if (f.month === '2027-01-01') cum = 0;
+    const bal = f.income != null && f.expense != null ? f.income - f.expense - (f.reserve_target ?? 0) : null;
+    const counted = bal != null && f.reserve_target != null; // 목표가 없던 달은 잔액에 넣지 않는다
+    if (counted) cum += bal;
+    return `${f.month.slice(0, 7)}: 수입 ${f.income != null ? man(f.income) : '-'}, 전월 지출 ${f.expense != null ? man(f.expense) : '-'}, 적립 목표 ${f.reserve_target != null ? man(f.reserve_target) : '-'}, balance ${bal != null ? man(bal) : '-'}, 잔액 ${counted ? man(cum) : '-'}`;
   });
 
   const prompt = `너는 가계 재무 기록을 정리해 주는 도우미다. 한 사람의 월별 자산과 수입·지출 기록을 보고 한국어로 인사이트를 써라.
@@ -954,7 +957,7 @@ async function runFinance(userId, force) {
 월별 자산 (분류별 합계, 만원):
 ${assetLines.join('\n')}
 
-월별 수입·지출 (만원, 잔액 = 수입 − 전월 지출, 누적은 매달 (적립 목표 − 잔액)의 합):
+월별 수입·지출 (만원, balance = 수입 − 전월 지출 − 적립 목표, 잔액 = balance 누적이며 2027-01부터 0에서 다시 시작. 음수면 그만큼 모자란 것):
 ${flowLines.join('\n') || '없음'}
 
 출력:

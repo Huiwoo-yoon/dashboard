@@ -648,7 +648,9 @@ a.news-item:hover { background: var(--surface-2); }
 .fin-acc-actions { justify-content: flex-end; gap: 12px; margin-top: 2px; }
 .fin-add { margin: 6px 0 4px; }
 .fin-items { display: grid; gap: 6px; }
-.fin-item { display: grid; grid-template-columns: 1fr 9rem auto; gap: 6px; align-items: center; }
+.fin-item { display: grid; grid-template-columns: 1fr 9rem auto auto; gap: 6px; align-items: center; }
+.fin-fixed { display: flex; align-items: center; gap: 4px; font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+@media (max-width: 520px) { .fin-item { grid-template-columns: 1fr 7.5rem auto auto; } }
 .fin-item input:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* 지출 */
