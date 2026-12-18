@@ -376,7 +376,9 @@ function MonthEditor({
   useEffect(() => {
     const has = balances.some((b) => b.month === month);
     const src = has ? month : fromEnd([...new Set(balances.map((b) => b.month))].filter((m) => m < month).sort(), 1);
-    setAmounts(Object.fromEntries(balances.filter((b) => b.month === src).map((b) => [b.account_id, b.amount.toLocaleString('ko-KR')])));
+    // 숨긴 항목은 지난달 값으로 채우지 않는다 (예: 종목별로 나누기 전의 합계 항목)
+    const hiddenIds = new Set(accounts.filter((a) => a.archived).map((a) => a.id));
+    setAmounts(Object.fromEntries(balances.filter((b) => b.month === src && (has || !hiddenIds.has(b.account_id))).map((b) => [b.account_id, b.amount.toLocaleString('ko-KR')])));
     const same = months.find((m) => m.month === month);
     const last = fromEnd(months.filter((m) => m.month < month), 1);
     const fs = same ?? last;
@@ -388,7 +390,8 @@ function MonthEditor({
     });
     setItems((fs?.items ?? []).map((i: { name: string; amount: number }) => ({ name: i.name, amount: i.amount.toLocaleString('ko-KR') })));
     setPrefilled(has || same ? null : src ? monthLabel(src) : null);
-  }, [month, balances, months]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [month, balances, months]); // accounts는 빼 둔다: 숨기기·추가할 때 입력 중인 값이 지워지지 않도록
 
   const visible = accounts.filter((a) => !a.archived || amounts[a.id]);
   const hidden = accounts.filter((a) => a.archived && !amounts[a.id]);
