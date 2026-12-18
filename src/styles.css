@@ -634,3 +634,19 @@ a.news-item:hover { background: var(--surface-2); }
 .memo-item { border-bottom: 1px solid var(--border); }
 .memo-item:last-child { border-bottom: none; }
 .item-main > .ellipsis { max-width: 100%; }
+
+/* 자산 */
+.fin-table td.rise, .fin-table td.fall { font-weight: 600; }
+.fin-table tr.fin-total th, .fin-table tr.fin-total td { font-weight: 700; border-top: 1px solid var(--border); }
+.fin-table tr.fin-click { cursor: pointer; }
+.fin-table tr.fin-click:hover th, .fin-table tr.fin-click:hover td { background: var(--surface-2); }
+.fin-table tr.fin-detail td { text-align: left; white-space: normal; padding: 12px 20px 16px; background: var(--surface-2); }
+.fin-inputs { display: grid; gap: 10px; }
+@media (min-width: 700px) { .fin-inputs { grid-template-columns: 1fr 1fr; } }
+.fin-input .field-label > span { display: flex; gap: 6px; align-items: baseline; flex-wrap: wrap; }
+.fin-input input { text-align: right; font-variant-numeric: tabular-nums; }
+.fin-acc-actions { justify-content: flex-end; gap: 12px; margin-top: 2px; }
+.fin-add { margin: 6px 0 4px; }
+.fin-items { display: grid; gap: 6px; }
+.fin-item { display: grid; grid-template-columns: 1fr 9rem auto; gap: 6px; align-items: center; }
+.fin-item input:nth-child(2) { text-align: right; font-variant-numeric: tabular-nums; }

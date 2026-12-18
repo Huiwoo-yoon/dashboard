@@ -29,12 +29,15 @@ export function LineChart({
   color,
   format,
   label,
+  dateFormat,
 }: {
   points: Point[];
   range: RangeKey;
   color: string;
   format: (v: number) => string;
   label: string;
+  /** 눈금·툴팁 날짜를 직접 정할 때 (예: 월별 자료) */
+  dateFormat?: (sec: number) => string;
 }) {
   const wrap = useRef<HTMLDivElement>(null);
   // 화면에 맞춰 잰 너비. 재기 전에는 그리지 않는다 (임의의 너비로 그리면 폰에서 페이지가 넓어져 전체가 축소됨)
@@ -92,7 +95,7 @@ export function LineChart({
         ))}
         {xTicks.map((i, k) => (
           <text key={k} x={x(i)} y={H - 6} textAnchor={k === 0 ? 'start' : k === 3 ? 'end' : 'middle'} className="chart-axis">
-            {tickLabel(points[i][0], range)}
+            {(dateFormat ?? ((t: number) => tickLabel(t, range)))(points[i][0])}
           </text>
         ))}
         <path d={d} fill="none" stroke={color} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
@@ -117,7 +120,7 @@ export function LineChart({
       {hp && (
         <div className="chart-tip" style={{ left: tipLeft }}>
           <div className="v">{format(hp[1])}</div>
-          <div className="t">{tipLabel(hp[0], range)}</div>
+          <div className="t">{(dateFormat ?? ((t: number) => tipLabel(t, range)))(hp[0])}</div>
         </div>
       )}
     </div>

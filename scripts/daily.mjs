@@ -7,12 +7,14 @@
 //   node scripts/daily.mjs health  주간 건강 리포트: 지난 월~일 식단·운동·체중 평가 (매주 월요일, --week 2026-11-09 로 특정 주)
 //   node scripts/daily.mjs checkup 건강검진 AI 인사이트 (기록·메모가 바뀌었거나 화면에서 요청했을 때만, 30분마다 확인. --force: 무조건)
 //   node scripts/daily.mjs worker  계속 돌며 1분마다 붙여넣은 검사 결과·아플 때 메모를 AI로 정리 (launchd KeepAlive)
+//   node scripts/daily.mjs finance 자산 AI 인사이트 (기록이 바뀌었거나 화면에서 요청했을 때만, 30분마다 확인. --force: 무조건)
 //   node scripts/daily.mjs watchdog DB가 멈췄는지 확인하고 멈췄으면 Supabase 프로젝트 재시작 (10분마다)
 //   node scripts/daily.mjs all
 // 설정: scripts/.env.local (git에 올라가지 않음) — 아래 ENV 항목 참고
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createClient } from '@supabase/supabase-js';
 
@@ -847,6 +849,87 @@ ${workoutLines.join('\n')}
   log(`[health] 저장: ${report.headline}`);
 }
 
+// ---------- 자산 인사이트 ----------
+// Gemini에는 분류별 합계와 월별 수입·지출 숫자만 보낸다. 항목 이름(부동산·증권사·대출 상품), 지출 내역 이름, 메모는 보내지 않는다.
+async function runFinance(userId, force) {
+  const [accounts, balances, months, rows] = await Promise.all([
+    q(db.from('dash_fin_accounts').select('id, category, kind').eq('user_id', userId)),
+    q(db.from('dash_fin_balances').select('account_id, month, amount').eq('user_id', userId).order('month')),
+    q(db.from('dash_fin_months').select('month, income, expense, reserve_target').eq('user_id', userId).order('month')),
+    q(db.from('dash_fin_insights').select('*').eq('user_id', userId)),
+  ]);
+  const row = rows[0];
+  const stamp = createHash('sha1').update(JSON.stringify([accounts, balances, months])).digest('hex');
+  const requested = row?.requested_at && (!row.created_at || row.requested_at > row.created_at);
+  if (!requested && !force && (!balances.length || row?.source_stamp === stamp)) return; // 할 일 없음
+  log(`[finance] 분석 시작 (${requested ? '화면에서 요청' : force ? '수동' : '기록 변경'})`);
+
+  const acc = Object.fromEntries(accounts.map((a) => [a.id, a]));
+  const man = (v) => Math.round(v / 10000); // 만원 단위
+  const byMonth = {};
+  for (const b of balances) {
+    const a = acc[b.account_id];
+    if (!a) continue;
+    const m = (byMonth[b.month.slice(0, 7)] ??= {});
+    const key = a.kind === 'real_estate' ? '부동산' : a.kind === 'debt' ? '대출' : a.category;
+    m[key] = (m[key] ?? 0) + b.amount;
+  }
+  const assetLines = Object.entries(byMonth).map(([m, cats]) => {
+    const net = Object.entries(cats).reduce((s, [k, v]) => s + (k === '대출' ? -v : v), 0);
+    const fin = net - (cats['부동산'] ?? 0);
+    return `${m}: 순자산 ${man(net)}, 금융자산(대출 차감) ${man(fin)} | ${Object.entries(cats).map(([k, v]) => `${k} ${man(v)}`).join(', ')}`;
+  });
+  let cum = 0;
+  const flowLines = months.map((f) => {
+    const bal = f.income != null && f.expense != null ? f.income - f.expense : null;
+    if (f.reserve_target != null && bal != null) cum += f.reserve_target - bal;
+    return `${f.month.slice(0, 7)}: 수입 ${f.income != null ? man(f.income) : '-'}, 전월 지출 ${f.expense != null ? man(f.expense) : '-'}, 잔액 ${bal != null ? man(bal) : '-'}${f.reserve_target != null ? `, 적립 목표 ${man(f.reserve_target)}, 목표 대비 누적 ${cum > 0 ? `${man(cum)} 부족` : `${man(-cum)} 여유`}` : ''}`;
+  });
+
+  const prompt = `너는 가계 재무 기록을 정리해 주는 도우미다. 한 사람의 월별 자산과 수입·지출 기록을 보고 한국어로 인사이트를 써라.
+원칙:
+- 기록에서 보이는 사실과 흐름만 말하라: 순자산·금융자산 추이, 어느 분류가 늘고 줄었는지, 저축 여력(잔액), 지출 변화, 적립 목표 대비 진행, 대출 잔액 변화, 자산 쏠림.
+- 자산 변화가 새로 넣은 돈 때문인지 가격 변동 때문인지는 수입·잔액과 비교해 추정할 수 있을 때만, 추정이라고 밝혀 말하라.
+- 특정 종목·상품을 사거나 팔라는 말, 시장 전망, 수익률 예측은 하지 마라. 투자 조언이 아니다.
+- 부동산은 직접 적은 시세라 오차가 크다는 점을 감안하라.
+- 기록에 없는 것은 지어내지 마라.
+- 금액은 만원 단위다. 답할 때는 '1억 2,300만원'처럼 읽기 쉽게 써라.
+
+월별 자산 (분류별 합계, 만원):
+${assetLines.join('\n')}
+
+월별 수입·지출 (만원, 잔액 = 수입 − 전월 지출, 누적은 매달 (적립 목표 − 잔액)의 합):
+${flowLines.join('\n') || '없음'}
+
+출력:
+- headline: 최근 자산·현금흐름 상태를 한 문장으로
+- points: 주제 3~6개 (예: 순자산 추이, 금융자산 구성, 저축 여력, 지출, 적립 목표, 대출). 각 topic(짧은 이름), status(good=좋음 / watch=지켜볼 것 / concern=신경 쓸 것), text(숫자를 들어 1~2문장)
+- next_month: 다음 달 입력 때 확인해 볼 것 1~3개 (기록·습관 관점, 매매 권유 금지)`;
+
+  const insight = await gemini(prompt, {
+    type: 'OBJECT',
+    properties: {
+      headline: { type: 'STRING' },
+      points: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: { topic: { type: 'STRING' }, status: { type: 'STRING', enum: ['good', 'watch', 'concern'] }, text: { type: 'STRING' } },
+          required: ['topic', 'status', 'text'],
+        },
+      },
+      next_month: { type: 'ARRAY', items: { type: 'STRING' } },
+    },
+    required: ['headline', 'points', 'next_month'],
+  });
+  const { error } = await db.from('dash_fin_insights').upsert(
+    { user_id: userId, insight, source_stamp: stamp, created_at: new Date().toISOString() },
+    { onConflict: 'user_id' },
+  );
+  if (error) throw error;
+  log(`[finance] 저장: ${insight.headline}`);
+}
+
 // ---------- DB 감시 ----------
 // 무료 인스턴스는 메모리 예약이 한도(1.4GB)를 넘으면 DB가 멈춘다 (2026-11-16, 11-29 장애).
 // 10분마다 가벼운 조회 한 번. 30초 간격 세 번 모두 실패하면 Management API로 프로젝트를 재시작한다.
@@ -914,12 +997,13 @@ try {
     if ((cmd === 'market' || cmd === 'all') && !DRY) await runMarket(userId, process.argv.includes('--missing'));
     if (cmd === 'worker' && !DRY) await runWorker();
     if (cmd === 'checkup' && !DRY) await runCheckup(userId, process.argv.includes('--force'));
+    if (cmd === 'finance' && !DRY) await runFinance(userId, process.argv.includes('--force'));
     if (cmd === 'health' && !DRY) {
       const i = process.argv.indexOf('--week');
       await runHealth(userId, i > 0 ? process.argv[i + 1] : null);
     }
   }
-  if (!(cmd === 'market' && process.argv.includes('--missing')) && !(cmd === 'checkup' && !process.argv.includes('--force')) && cmd !== 'watchdog') log('[done]', cmd);
+  if (!(cmd === 'market' && process.argv.includes('--missing')) && !((cmd === 'checkup' || cmd === 'finance') && !process.argv.includes('--force')) && cmd !== 'watchdog') log('[done]', cmd);
 } catch (e) {
   console.error(new Date().toISOString(), '[error]', e.message);
   process.exit(1);

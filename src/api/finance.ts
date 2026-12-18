@@ -1,0 +1,92 @@
+import { supabase } from '../lib/supabase';
+
+export type FinKind = 'real_estate' | 'financial' | 'debt';
+
+export interface FinAccount {
+  id: string;
+  category: string;
+  name: string;
+  kind: FinKind;
+  note: string | null;
+  sort_order: number;
+  archived: boolean;
+}
+
+export interface FinBalance {
+  account_id: string;
+  /** 그 달 1일 'YYYY-MM-01' */
+  month: string;
+  amount: number;
+}
+
+export interface FinItem {
+  name: string;
+  amount: number;
+}
+
+export interface FinMonth {
+  month: string;
+  income: number | null;
+  expense: number | null;
+  reserve_target: number | null;
+  items: FinItem[];
+  memo: string | null;
+}
+
+export interface FinInsight {
+  insight: {
+    headline: string;
+    points: { topic: string; status: 'good' | 'watch' | 'concern'; text: string }[];
+    next_month: string[];
+  } | null;
+  requested_at: string | null;
+  created_at: string | null;
+}
+
+const ACC_COLS = 'id, category, name, kind, note, sort_order, archived';
+const MONTH_COLS = 'month, income, expense, reserve_target, items, memo';
+
+const ok = <T>(r: { data: T | null; error: unknown }): T => {
+  if (r.error) throw r.error;
+  return r.data as T;
+};
+
+export async function loadFinance(): Promise<{ accounts: FinAccount[]; balances: FinBalance[]; months: FinMonth[]; insight: FinInsight | null }> {
+  const [a, b, m, i] = await Promise.all([
+    supabase.from('dash_fin_accounts').select(ACC_COLS).order('sort_order').order('created_at'),
+    supabase.from('dash_fin_balances').select('account_id, month, amount').order('month'),
+    supabase.from('dash_fin_months').select(MONTH_COLS).order('month'),
+    supabase.from('dash_fin_insights').select('insight, requested_at, created_at').maybeSingle(),
+  ]);
+  return { accounts: ok(a) ?? [], balances: ok(b) ?? [], months: ok(m) ?? [], insight: ok(i) };
+}
+
+export async function addAccount(input: Pick<FinAccount, 'category' | 'name' | 'kind' | 'note'>, sort_order: number): Promise<FinAccount> {
+  return ok(await supabase.from('dash_fin_accounts').insert({ ...input, sort_order }).select(ACC_COLS).single());
+}
+
+export async function updateAccount(id: string, patch: Partial<Omit<FinAccount, 'id'>>): Promise<FinAccount> {
+  return ok(await supabase.from('dash_fin_accounts').update(patch).eq('id', id).select(ACC_COLS).single());
+}
+
+export async function deleteAccount(id: string): Promise<void> {
+  ok(await supabase.from('dash_fin_accounts').delete().eq('id', id));
+}
+
+/** 한 달 치 저장: 금액이 있는 항목은 upsert, 비운 항목은 그 달 기록을 지운다 */
+export async function saveMonth(month: string, amounts: Record<string, number | null>, flow: Omit<FinMonth, 'month'>): Promise<void> {
+  const set = Object.entries(amounts).filter(([, v]) => v != null).map(([account_id, amount]) => ({ account_id, month, amount: amount!, updated_at: new Date().toISOString() }));
+  const cleared = Object.entries(amounts).filter(([, v]) => v == null).map(([id]) => id);
+  if (set.length) ok(await supabase.from('dash_fin_balances').upsert(set, { onConflict: 'account_id,month' }));
+  if (cleared.length) ok(await supabase.from('dash_fin_balances').delete().eq('month', month).in('account_id', cleared));
+  const { data: auth } = await supabase.auth.getUser();
+  ok(await supabase.from('dash_fin_months').upsert({ user_id: auth.user!.id, month, ...flow, updated_at: new Date().toISOString() }, { onConflict: 'user_id,month' }));
+}
+
+/** 화면의 '다시 분석' — 맥미니가 30분 안에 읽어 간다 */
+export async function requestFinInsight(): Promise<string> {
+  const requested_at = new Date().toISOString();
+  const { data: auth } = await supabase.auth.getUser();
+  ok(await supabase.from('dash_fin_insights').upsert({ user_id: auth.user!.id, requested_at }, { onConflict: 'user_id' }));
+  return requested_at;
+}

@@ -10,6 +10,7 @@ import Health from './pages/Health';
 import Checkup from './pages/Checkup';
 import Cars from './pages/Cars';
 import Illness from './pages/Illness';
+import Finance from './pages/Finance';
 
 export interface SubRoute {
   path: string;
@@ -59,6 +60,7 @@ export const routes: AppRoute[] = [
   },
   { path: '/news', label: '소식', icon: 'news', component: News, requiresAuth: true },
   { path: '/market', label: '경제 동향', icon: 'trend', component: Market, requiresAuth: true },
+  { path: '/finance', label: '자산', icon: 'wallet', component: Finance, requiresAuth: true },
   { path: '/apps', label: '앱 서랍', icon: 'grid', component: Home, requiresAuth: false },
 ];
 
