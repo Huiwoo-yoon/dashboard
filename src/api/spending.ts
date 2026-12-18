@@ -72,3 +72,12 @@ export async function setCategory(tx: SpendTx, category: string): Promise<void> 
   ok(await supabase.from('dash_spend_tx').update({ category, category_source: 'rule' }).eq('merchant', tx.merchant).neq('id', tx.id).or('category_source.is.null,category_source.neq.user'));
   ok(await supabase.from('dash_spend_rules').upsert({ user_id: auth.user!.id, merchant: tx.merchant, category, updated_at: new Date().toISOString() }, { onConflict: 'user_id,merchant' }));
 }
+
+/** 엑셀에 없는 내역(현금, 읽지 못한 줄 등)을 직접 넣는다 */
+export async function addManualTx(tx: { tx_date: string; merchant: string; amount: number; card: string; category: string }): Promise<void> {
+  ok(await supabase.from('dash_spend_tx').insert({ ...tx, category_source: 'user', import_id: null, dedupe_key: `manual|${crypto.randomUUID()}` }));
+}
+
+export async function deleteTx(id: string): Promise<void> {
+  ok(await supabase.from('dash_spend_tx').delete().eq('id', id));
+}

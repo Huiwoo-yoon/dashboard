@@ -740,3 +740,8 @@ a.news-item:hover { background: var(--surface-2); }
 .range-inputs { display: flex; align-items: center; gap: 6px; }
 .range-inputs input { min-height: 36px; padding: 4px 8px; }
 .segmented button { white-space: nowrap; }
+
+.manual-add { display: grid; grid-template-columns: 9.5rem 1fr 8rem 8rem 8rem auto; gap: 6px; align-items: center; }
+@media (max-width: 760px) { .manual-add { grid-template-columns: 1fr 1fr; } .manual-add button { grid-column: 1 / -1; } }
+.unsure-list li { padding-left: 0; padding-right: 0; }
+.tx-amt .link-btn { margin-left: 8px; }

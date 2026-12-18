@@ -24,7 +24,13 @@ const MERCHANT_HEAD = /가맹점|이용(하신)?곳|이용처|사용처|상호|�
 // 결제 쪽 금액(결제예정금액 등)은 취소 줄에서 0이 되므로 이용 금액 칸을 먼저 고른다
 const AMOUNT_HEADS = ['이용금액', '승인금액', '거래금액', '매출금액', '사용금액', '금액', '금액(원)', '결제원금', '결제예정금액', '결제금액'];
 const AMOUNT_EXCLUDE = /잔액|수수료|포인트|할인|이자|외화|달러|USD|현지/;
-const CANCEL_HEAD = /취소|상태|승인구분|구분|매출구분/;
+// 취소 표시 칸: 앞에 있을수록 먼저. 카드구분(본인·가족)·이용구분(일시불·할부)은 취소와 상관없어 넣지 않는다
+const CANCEL_HEADS = ['취소여부', '승인구분', '매출구분', '취소구분', '거래구분', '승인상태', '상태'];
+function isCancel(v: unknown, head: string): boolean {
+  const s = String(v ?? '').trim();
+  if (/취소/.test(s)) return true; // 취소, 취소전표접수, 승인취소 …
+  return head.includes('취소여부') && /^(Y|예|O)$/i.test(s);
+}
 
 const CARDS: [RegExp, string][] = [
   [/현대/, '현대카드'],
@@ -54,7 +60,11 @@ function findHeader(grid: unknown[][]): { row: number; date: number; merchant: n
     const merchant = head.findIndex((h) => MERCHANT_HEAD.test(h));
     const amount = pickAmountCol(head);
     if (date >= 0 && merchant >= 0 && amount >= 0) {
-      const cancel = head.findIndex((h, i) => i !== date && i !== merchant && i !== amount && CANCEL_HEAD.test(h));
+      let cancel = -1;
+      for (const key of CANCEL_HEADS) {
+        cancel = head.findIndex((h, i) => i !== date && i !== merchant && i !== amount && h.includes(key));
+        if (cancel >= 0) break;
+      }
       return { row: r, date, merchant, amount, cancel };
     }
   }
@@ -109,6 +119,7 @@ export async function parseCardFile(file: File): Promise<ParseResult> {
     const rows: ParsedTx[] = [];
     let skipped = 0;
     let guessed = false;
+    const cancels: ParsedTx[] = [];
     for (const line of grid.slice(h.row + 1)) {
       const { date, guessedYear } = parseDate(line[h.date], fallbackYear);
       const merchant = String(line[h.merchant] ?? '').trim();
@@ -118,13 +129,27 @@ export async function parseCardFile(file: File): Promise<ParseResult> {
         continue;
       }
       guessed ||= guessedYear;
-      if (h.cancel >= 0 && /취소/.test(String(line[h.cancel] ?? '')) && amount > 0) amount = -amount;
-      rows.push({ tx_date: date, merchant: merchant.slice(0, 200), amount });
+      const tx = { tx_date: date, merchant: merchant.slice(0, 200), amount: Math.abs(amount) };
+      if (amount < 0 || (h.cancel >= 0 && isCancel(line[h.cancel], norm(grid[h.row][h.cancel])))) cancels.push(tx);
+      else rows.push(tx);
     }
+    // 취소 줄: 같은 파일에 원래 결제(같은 가맹점·금액)가 있으면 음수로 넣어 서로 지우고,
+    // 없으면 그 결제 자체가 취소된 것이라 뺀다 (카드사 총합계와 같게)
+    let dropped = 0;
+    const paired = new Set<ParsedTx>();
+    for (const c of cancels) {
+      const orig = rows.find((r) => r.amount === c.amount && r.merchant === c.merchant && r.tx_date <= c.tx_date && !paired.has(r));
+      if (orig) {
+        paired.add(orig);
+        rows.push({ ...c, amount: -c.amount });
+      } else dropped++;
+    }
+    rows.sort((a, b) => a.tx_date.localeCompare(b.tx_date));
     if (!rows.length) continue;
     const text = `${file.name} ${grid.slice(0, h.row).flat().join(' ')}`;
     const warnings: string[] = [];
     if (guessed) warnings.push(`날짜에 연도가 없어 ${fallbackYear}년으로 넣었습니다. 파일 이름에 연도를 넣으면 그 연도를 씁니다.`);
+    if (dropped) warnings.push(`취소된 결제 ${dropped}건은 뺐습니다.`);
     if (skipped) warnings.push(`날짜·가맹점·금액을 읽지 못한 ${skipped}줄은 뺐습니다 (합계 줄 등).`);
     return {
       rows,

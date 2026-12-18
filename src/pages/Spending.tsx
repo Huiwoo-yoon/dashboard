@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { deleteImport, listImports, listTx, saveImport, setCategory, type SpendImport, type SpendTx } from '../api/spending';
+import { addManualTx, deleteImport, deleteTx, listImports, listTx, saveImport, setCategory, type SpendImport, type SpendTx } from '../api/spending';
 import { parseCardFile, type ParseResult } from '../lib/cardExcel';
-import { SPEND_CATEGORIES } from '../data/spendCategories';
+import { SPEND_CATEGORIES, TAX } from '../data/spendCategories';
 import { todaySeoul } from '../lib/date';
 import { PageHeader, ErrorBanner, EmptyState, Panel, StatTile, errMsg } from '../components/ui';
 import { Icon } from '../components/Icon';
@@ -44,6 +44,7 @@ export default function Spending() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [shown, setShown] = useState(100);
+  const [withTax, setWithTax] = useState(true);
 
   const reload = async () => {
     const from = `${addMonth(todaySeoul().slice(0, 7), -24)}-01`; // 최근 2년
@@ -114,6 +115,16 @@ export default function Spending() {
   const maxTrend = Math.max(1, ...trend.map((t) => t.amount));
   const hasMonths = trend.filter((t) => t.amount).length;
 
+  const onDeleteTx = async (t: SpendTx) => {
+    if (!confirm(`직접 넣은 '${t.merchant}' ${won(t.amount)}을 지울까요?`)) return;
+    try {
+      await deleteTx(t.id);
+      setTx((l) => l.filter((x) => x.id !== t.id));
+    } catch (e) {
+      setError(errMsg(e));
+    }
+  };
+
   const onCategory = async (t: SpendTx, c: string) => {
     try {
       await setCategory(t, c);
@@ -124,6 +135,9 @@ export default function Spending() {
   };
 
   const top = cats.find((c) => c.name !== PENDING);
+  const taxAmount = cats.find((c) => c.name === TAX)?.amount ?? 0;
+  // 맥미니가 '기타'로 둔 것 (직접 '기타'로 고른 것은 빼고)
+  const unsure = monthTx.filter((t) => t.category === '기타' && t.category_source !== 'user');
 
   // 색: 올린 내역 전체에서 많이 쓴 분류 순으로 고정 (달·카드를 바꿔도 같은 분류는 같은 색)
   const palette = useMemo(() => {
@@ -138,7 +152,7 @@ export default function Spending() {
 
   const pieSlices = (() => {
     const m = new Map<string, number>();
-    for (const c of cats) m.set(groupName(c.name), (m.get(groupName(c.name)) ?? 0) + c.amount);
+    for (const c of cats) if (withTax || c.name !== TAX) m.set(groupName(c.name), (m.get(groupName(c.name)) ?? 0) + c.amount);
     return lineNames.filter((n) => m.has(n)).map((n) => ({ name: n, value: m.get(n)!, color: colorOf(n) }));
   })();
   // 선 차트는 내역이 있는 첫 달부터
@@ -212,6 +226,24 @@ export default function Spending() {
 
           {waiting && <p className="panel-note" style={{ marginTop: -6, marginBottom: 12 }}>맥미니가 분류하는 중입니다 (보통 1~2분). 화면은 저절로 바뀝니다.</p>}
 
+          {unsure.length > 0 && (
+            <Panel title={`분류가 필요한 내역 ${unsure.length}건`} subtitle="맥미니가 '기타'로 둔 내역입니다. 고르면 같은 가맹점은 앞으로도 그 분류로 들어갑니다.">
+              <ul className="tx-list unsure-list">
+                {unsure.map((t) => (
+                  <li key={t.id}>
+                    <span className="tx-date">{Number(t.tx_date.slice(5, 7))}/{Number(t.tx_date.slice(8, 10))}</span>
+                    <span className="tx-main"><span className="ellipsis">{t.merchant}</span><small className="muted">{t.card}</small></span>
+                    <select value="" onChange={(e) => onCategory(t, e.target.value)} aria-label={`${t.merchant} 분류`}>
+                      <option value="" disabled>분류 고르기…</option>
+                      {SPEND_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <span className="tx-amt">{won(t.amount)}</span>
+                  </li>
+                ))}
+              </ul>
+            </Panel>
+          )}
+
           {monthTx.length === 0 ? (
             <Panel><EmptyState>{ymLabel(ym)} 내역이 없습니다.</EmptyState></Panel>
           ) : (
@@ -261,8 +293,20 @@ export default function Spending() {
                 </ol>
               </Panel>
 
-              <Panel title="분류 비중" subtitle={`${ymLabel(ym)}${card ? ` · ${card}` : ''} · 많이 쓰는 ${palette.size}개 분류 외에는 '그 외'로 묶음`}>
-                <Donut slices={pieSlices} format={short} center={{ label: '총지출', value: short(total) }} />
+              <Panel
+                title="분류 비중"
+                subtitle={`${ymLabel(ym)}${card ? ` · ${card}` : ''} · 많이 쓰는 ${palette.size}개 분류 외에는 '그 외'로 묶음`}
+                right={
+                  taxAmount !== 0 ? (
+                    <div className="segmented" role="tablist" aria-label="세금">
+                      <button role="tab" aria-selected={withTax} className={withTax ? 'active' : ''} onClick={() => setWithTax(true)}>세금 포함</button>
+                      <button role="tab" aria-selected={!withTax} className={!withTax ? 'active' : ''} onClick={() => setWithTax(false)}>세금 빼기</button>
+                    </div>
+                  ) : undefined
+                }
+              >
+                <Donut slices={pieSlices} format={short} center={{ label: withTax ? '총지출' : '세금 뺀 지출', value: short(withTax ? total : total - taxAmount) }} />
+                {!withTax && <p className="panel-note">세금 {won(taxAmount)}은 비중에서 뺐습니다.</p>}
               </Panel>
 
               {hasMonths > 1 && (
@@ -308,7 +352,10 @@ export default function Spending() {
                       {!t.category && <option value="" disabled>{PENDING}…</option>}
                       {SPEND_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
                     </select>
-                    <span className={`tx-amt${t.amount < 0 ? ' fall' : ''}`}>{t.amount < 0 ? `취소 ${won(-t.amount)}` : won(t.amount)}</span>
+                    <span className={`tx-amt${t.amount < 0 ? ' fall' : ''}`}>
+                      {t.amount < 0 ? `취소 ${won(-t.amount)}` : won(t.amount)}
+                      {!t.import_id && <button className="link-btn small" onClick={() => onDeleteTx(t)}>지우기</button>}
+                    </span>
                   </li>
                 ))}
               </ul>
@@ -427,6 +474,10 @@ function UploadPanel({
         )}
         {done && <p className="ok-text small">{done}</p>}
 
+        <h3 className="sub-title">직접 추가</h3>
+        <p className="muted small" style={{ margin: 0 }}>엑셀에 없거나 읽지 못한 내역, 현금으로 쓴 것을 넣습니다.</p>
+        <ManualAdd knownCards={knownCards} onError={onError} onAdded={onSaved} />
+
         {imports.length > 0 && (
           <>
             <h3 className="sub-title">올린 파일</h3>
@@ -443,5 +494,42 @@ function UploadPanel({
         )}
       </div>
     </Panel>
+  );
+}
+
+function ManualAdd({ knownCards, onError, onAdded }: { knownCards: string[]; onError: (m: string) => void; onAdded: (month: string | null) => void | Promise<void> }) {
+  const blank = { tx_date: todaySeoul(), merchant: '', amount: '', card: knownCards[0] ?? '현금', category: '' };
+  const [f, setF] = useState(blank);
+  const [busy, setBusy] = useState(false);
+  const amount = Number(f.amount.replace(/[^\d-]/g, ''));
+  const ready = f.tx_date && f.merchant.trim() && amount && f.card.trim() && f.category;
+  const onAdd = async () => {
+    if (!ready) return;
+    setBusy(true);
+    try {
+      await addManualTx({ tx_date: f.tx_date, merchant: f.merchant.trim().slice(0, 200), amount, card: f.card.trim().slice(0, 30), category: f.category });
+      setF({ ...blank, card: f.card });
+      await onAdded(f.tx_date.slice(0, 7));
+    } catch (e) {
+      onError(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="manual-add">
+      <input type="date" aria-label="날짜" value={f.tx_date} onChange={(e) => setF({ ...f, tx_date: e.target.value })} />
+      <input placeholder="가맹점·내용" maxLength={200} value={f.merchant} onChange={(e) => setF({ ...f, merchant: e.target.value })} />
+      <input inputMode="numeric" placeholder="금액 (취소는 -)" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value.replace(/[^\d-]/g, '').replace(/(?!^)-/g, '').replace(/\B(?=(\d{3})+(?!\d))/g, ',') })} />
+      <input list="spend-cards-manual" placeholder="카드 (또는 현금)" maxLength={30} value={f.card} onChange={(e) => setF({ ...f, card: e.target.value })} />
+      <datalist id="spend-cards-manual">
+        {[...new Set([...knownCards, '현금', '현대카드', '우리카드', '신한카드', '롯데카드', 'KB카드'])].map((c) => <option key={c} value={c} />)}
+      </datalist>
+      <select aria-label="분류" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })}>
+        <option value="" disabled>분류</option>
+        {SPEND_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+      </select>
+      <button type="button" className="btn primary" onClick={onAdd} disabled={busy || !ready}>{busy ? '추가 중…' : '추가'}</button>
+    </div>
   );
 }

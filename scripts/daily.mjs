@@ -691,7 +691,7 @@ async function processImports() {
 // 화면에서 올린 카드 내역 중 분류가 비어 있는 것을 채운다 (worker가 1분마다 확인).
 // 먼저 가맹점 규칙(화면에서 고친 것), 나머지는 Gemini. Gemini에는 가맹점 이름만 보낸다.
 // src/data/spendCategories.ts 와 같게 유지
-const SPEND_CATEGORIES = ['식료품', '외식·카페', '교통', '자동차·주유', '주거·공과금', '통신·구독', '생활·쇼핑', '의류·미용', '의료·건강', '교육·도서', '여가·문화', '여행', '경조사·선물', '기부', '보험·금융', '기타'];
+const SPEND_CATEGORIES = ['식료품', '외식·카페', '교통', '자동차·주유', '주거·공과금', '통신·구독', '생활·쇼핑', '의류·미용', '의료·건강', '교육·도서', '여가·문화', '여행', '경조사·선물', '기부', '보험·금융', '세금', '기타'];
 
 async function categorizeSpending() {
   const todo = await q(db.from('dash_spend_tx').select('id, user_id, merchant').is('category', null).order('created_at').limit(300));
@@ -722,6 +722,7 @@ async function categorizeSpending() {
 - 대중교통·택시·KTX·주차는 교통, 주유·정비·세차·통행료는 자동차·주유.
 - 쿠팡·네이버페이처럼 무엇을 샀는지 모르는 결제는 생활·쇼핑.
 - 항공·호텔·숙박·여행사는 여행. 영화·공연·운동시설·게임·취미는 여가·문화.
+- 국세·지방세·재산세·자동차세·종합소득세 등 세금 납부(위택스·홈택스·OO구청 세금 등)는 세금. 관리비·전기·가스·수도는 주거·공과금.
 - 확신이 없으면 기타.
 가맹점 (번호: 이름):
 ${batch.map((m, j) => `${j}: ${m}`).join('\n')}`,

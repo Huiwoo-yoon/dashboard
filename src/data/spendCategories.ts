@@ -15,5 +15,9 @@ export const SPEND_CATEGORIES = [
   '경조사·선물',
   '기부',
   '보험·금융',
+  '세금',
   '기타',
 ] as const;
+
+/** 소비 비중에서 뺄 수 있는 분류 (소비가 아니라 납부) */
+export const TAX = '세금';
