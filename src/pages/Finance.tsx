@@ -16,6 +16,8 @@ import {
 import { todaySeoul } from '../lib/date';
 import { PageHeader, ErrorBanner, EmptyState, Panel, StatTile, errMsg } from '../components/ui';
 import { LineChart } from '../components/LineChart';
+import { MultiLineChart } from '../components/MultiLineChart';
+import { Donut } from '../components/Donut';
 import { Icon } from '../components/Icon';
 
 const KIND_LABEL: Record<FinKind, string> = { real_estate: '부동산', financial: '금융자산', debt: '대출' };
@@ -43,6 +45,25 @@ function short(v: number): string {
 const signed = (v: number, f: (n: number) => string = short) => `${v > 0 ? '+' : v < 0 ? '−' : ''}${f(Math.abs(v))}`;
 const tone = (v: number) => (v > 0 ? 'rise' : v < 0 ? 'fall' : 'flat');
 
+// 자산 종류. 색은 종류마다 고정 (기간·필터가 바뀌어도 같은 색)
+const GROUPS = [
+  { name: '부동산', color: 'var(--series-1)' },
+  { name: '주식', color: 'var(--series-2)' },
+  { name: '채권', color: 'var(--series-3)' },
+  { name: '현금성', color: 'var(--series-4)' },
+  { name: '부채', color: 'var(--series-5)' },
+] as const;
+type Group = (typeof GROUPS)[number]['name'];
+/** 국내·해외 주식, 해외 ETF, ISA·IRP(주식 추종 위주)는 주식으로 묶는다 */
+function groupOf(a: FinAccount): Group {
+  if (a.kind === 'real_estate') return '부동산';
+  if (a.kind === 'debt') return '부채';
+  if (/채권/.test(a.category)) return '채권';
+  if (/현금|예금|MMF|CMA/i.test(a.category)) return '현금성';
+  return '주식';
+}
+type Period = '6m' | '1y' | 'all' | 'custom';
+
 const DEFAULT_TARGET = 6_900_000; // 적립 목표 기본값 (지난달 값이 있으면 그것을 쓴다)
 const monthOf = (d: string) => `${d.slice(0, 7)}-01`;
 const monthLabel = (m: string) => `${Number(m.slice(0, 4))}년 ${Number(m.slice(5, 7))}월`;
@@ -66,7 +87,10 @@ export default function Finance() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [series, setSeries] = useState<'net' | 'fin'>('net');
+  const [series, setSeries] = useState<'net' | 'fin' | 'type'>('net');
+  const [period, setPeriod] = useState<Period>('all');
+  const [custom, setCustom] = useState({ from: '', to: '' });
+  const [pieScope, setPieScope] = useState<'all' | 'fin'>('fin');
   const [openMonth, setOpenMonth] = useState<string | null>(null);
 
   const reload = () =>
@@ -122,7 +146,33 @@ export default function Finance() {
   }, [months]);
   const lastFlow = fromEnd(flowRows.filter((f) => f.balance != null), 1);
 
-  const points = totals.map(([m, t]) => [monthSec(m), series === 'net' ? t.net : t.fin] as [number, number]);
+  // 기간: 최근 6개월·1년·전체, 또는 직접 고른 시작~끝 달
+  const allMonths = totals.map(([m]) => m);
+  const lastM = fromEnd(allMonths, 1) ?? '';
+  const range = (() => {
+    if (period === 'custom') return { from: custom.from ? `${custom.from}-01` : allMonths[0] ?? '', to: custom.to ? `${custom.to}-01` : lastM };
+    const n = period === '6m' ? 6 : period === '1y' ? 12 : Infinity;
+    return { from: allMonths[Math.max(0, allMonths.length - n)] ?? '', to: lastM };
+  })();
+  const ranged = totals.filter(([m]) => m >= range.from && m <= range.to);
+  const points = ranged.map(([m, t]) => [monthSec(m), series === 'fin' ? t.fin : t.net] as [number, number]);
+
+  // 종류별 월 합계 (부채는 양수로)
+  const byGroup = useMemo(() => {
+    const map = new Map<string, Record<string, number>>();
+    for (const b of balances) {
+      const a = accById[b.account_id];
+      if (!a) continue;
+      const g = map.get(b.month) ?? {};
+      g[groupOf(a)] = (g[groupOf(a)] ?? 0) + b.amount;
+      map.set(b.month, g);
+    }
+    return map;
+  }, [balances, accById]);
+  const groupLines = GROUPS.map((g) => ({ name: g.name, color: g.color, values: ranged.map(([m]) => byGroup.get(m)?.[g.name] ?? null) }));
+  const pieMonth = fromEnd(ranged, 1)?.[0] ?? null;
+  const pieRow = (pieMonth && byGroup.get(pieMonth)) || {};
+  const pieSlices = GROUPS.filter((g) => g.name !== '부채' && (pieScope === 'all' || g.name !== '부동산')).map((g) => ({ name: g.name, color: g.color, value: pieRow[g.name] ?? 0 }));
   const trend = points.length > 1 ? points[points.length - 1][1] - points[0][1] : 0;
 
   const pending = !!insight?.requested_at && (!insight.created_at || insight.requested_at > insight.created_at);
@@ -200,27 +250,71 @@ export default function Finance() {
             />
           </div>
 
-          {points.length > 0 && (
+          {totals.length > 0 && (
             <Panel
               title="자산 추이"
-              subtitle={series === 'net' ? '부동산 포함, 대출 차감' : '부동산 제외, 대출 차감'}
-              right={points.length > 1 ? <span className={`period-change ${tone(trend)}`}>{signed(trend)}</span> : undefined}
+              subtitle={series === 'net' ? '부동산 포함, 대출 차감' : series === 'fin' ? '부동산 제외, 대출 차감' : '종류별 금액 · 이름을 눌러 선 끄기/켜기 (부동산은 꺼 둠)'}
+              right={series !== 'type' && points.length > 1 ? <span className={`period-change ${tone(trend)}`}>{signed(trend)}</span> : undefined}
             >
-              <div className="segmented" role="tablist" aria-label="보기">
-                {([['net', '순자산'], ['fin', '금융자산']] as const).map(([k, l]) => (
-                  <button key={k} role="tab" aria-selected={series === k} className={series === k ? 'active' : ''} onClick={() => setSeries(k)}>
-                    {l}
-                  </button>
-                ))}
+              <div className="chart-controls">
+                <div className="segmented" role="tablist" aria-label="보기">
+                  {([['net', '순자산'], ['fin', '금융자산'], ['type', '종류별']] as const).map(([k, l]) => (
+                    <button key={k} role="tab" aria-selected={series === k} className={series === k ? 'active' : ''} onClick={() => setSeries(k)}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                <div className="segmented" role="tablist" aria-label="기간">
+                  {([['6m', '6개월'], ['1y', '1년'], ['all', '전체'], ['custom', '직접']] as const).map(([k, l]) => (
+                    <button key={k} role="tab" aria-selected={period === k} className={period === k ? 'active' : ''} onClick={() => {
+                      setPeriod(k);
+                      if (k === 'custom' && !custom.from) setCustom({ from: range.from.slice(0, 7), to: range.to.slice(0, 7) });
+                    }}>
+                      {l}
+                    </button>
+                  ))}
+                </div>
+                {period === 'custom' && (
+                  <div className="range-inputs">
+                    <input type="month" aria-label="시작 달" value={custom.from} min={allMonths[0]?.slice(0, 7)} max={custom.to || lastM.slice(0, 7)} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
+                    <span className="muted">~</span>
+                    <input type="month" aria-label="끝 달" value={custom.to} min={custom.from || allMonths[0]?.slice(0, 7)} max={lastM.slice(0, 7)} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+                  </div>
+                )}
               </div>
-              <LineChart
-                points={points}
-                range="1y"
-                color={trend >= 0 ? 'var(--rise)' : 'var(--fall)'}
-                format={short}
-                label={series === 'net' ? '순자산' : '금융자산'}
-                dateFormat={secLabel}
-              />
+              {series === 'type' ? (
+                <MultiLineChart xs={ranged.map(([m]) => monthSec(m))} series={groupLines} format={short} xLabel={secLabel} initiallyHidden={['부동산']} />
+              ) : (
+                <LineChart
+                  points={points}
+                  range="1y"
+                  color={trend >= 0 ? 'var(--rise)' : 'var(--fall)'}
+                  format={short}
+                  label={series === 'net' ? '순자산' : '금융자산'}
+                  dateFormat={secLabel}
+                />
+              )}
+            </Panel>
+          )}
+
+          {pieMonth && (
+            <Panel
+              title="종류별 비중"
+              subtitle={`${monthLabel(pieMonth)} · 주식에 ISA·IRP 포함 · 부채는 비중에서 뺌`}
+              right={
+                <div className="segmented" role="tablist" aria-label="범위">
+                  {([['fin', '금융자산'], ['all', '전체 자산']] as const).map(([k, l]) => (
+                    <button key={k} role="tab" aria-selected={pieScope === k} className={pieScope === k ? 'active' : ''} onClick={() => setPieScope(k)}>{l}</button>
+                  ))}
+                </div>
+              }
+            >
+              <Donut slices={pieSlices} format={short} center={{ label: pieScope === 'fin' ? '금융자산' : '총자산', value: short(pieSlices.reduce((t, s) => t + s.value, 0)) }} />
+              {(pieRow['부채'] ?? 0) > 0 && (
+                <p className="panel-note">
+                  <span className="swatch" style={{ background: 'var(--series-5)' }} />부채 {short(pieRow['부채'])} · 빼고 나면 {pieScope === 'fin' ? '금융자산' : '순자산'} {short(pieSlices.reduce((t, s) => t + s.value, 0) - pieRow['부채'])}
+                </p>
+              )}
             </Panel>
           )}
 

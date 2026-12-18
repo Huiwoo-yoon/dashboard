@@ -5,6 +5,8 @@ import { SPEND_CATEGORIES } from '../data/spendCategories';
 import { todaySeoul } from '../lib/date';
 import { PageHeader, ErrorBanner, EmptyState, Panel, StatTile, errMsg } from '../components/ui';
 import { Icon } from '../components/Icon';
+import { Donut } from '../components/Donut';
+import { MultiLineChart } from '../components/MultiLineChart';
 
 const PENDING = '분류 중';
 const won = (v: number) => `${v.toLocaleString('ko-KR')}원`;
@@ -27,6 +29,8 @@ const ymLabel = (ym: string) => `${Number(ym.slice(0, 4))}년 ${Number(ym.slice(
 const daysIn = (ym: string) => new Date(Date.UTC(Number(ym.slice(0, 4)), Number(ym.slice(5, 7)), 0)).getUTCDate();
 const sum = (l: SpendTx[]) => l.reduce((s, t) => s + t.amount, 0);
 const catOf = (t: SpendTx) => t.category ?? PENDING;
+const OTHER = '그 외';
+const SLOTS = 7; // 색을 따로 주는 분류 수. 나머지는 '그 외'(회색)
 
 export default function Spending() {
   const [tx, setTx] = useState<SpendTx[]>([]);
@@ -120,6 +124,30 @@ export default function Spending() {
   };
 
   const top = cats.find((c) => c.name !== PENDING);
+
+  // 색: 올린 내역 전체에서 많이 쓴 분류 순으로 고정 (달·카드를 바꿔도 같은 분류는 같은 색)
+  const palette = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const t of tx) if (t.category) m.set(t.category, (m.get(t.category) ?? 0) + t.amount);
+    const names = [...m.entries()].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, SLOTS).map(([n]) => n);
+    return new Map(names.map((n, i) => [n, `var(--series-${i + 1})`]));
+  }, [tx]);
+  const groupName = (c: string) => (palette.has(c) ? c : OTHER);
+  const colorOf = (n: string) => palette.get(n) ?? 'var(--series-other)';
+  const lineNames = [...palette.keys(), OTHER];
+
+  const pieSlices = (() => {
+    const m = new Map<string, number>();
+    for (const c of cats) m.set(groupName(c.name), (m.get(groupName(c.name)) ?? 0) + c.amount);
+    return lineNames.filter((n) => m.has(n)).map((n) => ({ name: n, value: m.get(n)!, color: colorOf(n) }));
+  })();
+  // 선 차트는 내역이 있는 첫 달부터
+  const lineMonths = trend.slice(Math.max(0, trend.findIndex((t) => t.amount !== 0)));
+  const catLines = lineNames.map((n) => ({
+    name: n,
+    color: colorOf(n),
+    values: lineMonths.map((t) => sum(byCard.filter((x) => x.tx_date.startsWith(t.ym) && groupName(catOf(x)) === n))),
+  }));
 
   return (
     <div>
@@ -232,6 +260,16 @@ export default function Spending() {
                   ))}
                 </ol>
               </Panel>
+
+              <Panel title="분류 비중" subtitle={`${ymLabel(ym)}${card ? ` · ${card}` : ''} · 많이 쓰는 ${palette.size}개 분류 외에는 '그 외'로 묶음`}>
+                <Donut slices={pieSlices} format={short} center={{ label: '총지출', value: short(total) }} />
+              </Panel>
+
+              {hasMonths > 1 && (
+                <Panel title="분류별 추이" subtitle={`최근 ${lineMonths.length}개월${card ? ` · ${card}` : ''} · 이름을 눌러 선 끄기/켜기`}>
+                  <MultiLineChart xs={lineMonths.map((t) => Date.UTC(+t.ym.slice(0, 4), +t.ym.slice(5, 7) - 1, 1))} series={catLines} format={short} xLabel={(x) => `${String(new Date(x).getUTCFullYear()).slice(2)}.${new Date(x).getUTCMonth() + 1}`} />
+                </Panel>
+              )}
 
               {hasMonths > 1 && (
                 <Panel title="월별 추이" subtitle={`최근 12개월${cat ? ` · ${cat}` : ''}${card ? ` · ${card}` : ''} · 누르면 그 달로`}>

@@ -25,6 +25,11 @@
   --side-active: #23262b;
   --side-border: #262a30;
 
+  /* 차트 계열색: 순서 고정 (색맹 구분 검증된 순서) */
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+  --series-other: #9aa0a8;
+
   --radius: 8px;
   --tap: 48px;
   color-scheme: light;
@@ -48,6 +53,10 @@
     --warn: #fbbf24;
     --rise: #ef5b5b;
     --fall: #4a8eea;
+
+    --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+    --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+    --series-other: #6b717b;
 
     --side-bg: #08090b;
     --side-active: #1b1e23;
@@ -708,3 +717,26 @@ a.news-item:hover { background: var(--surface-2); }
   .cat-bar { grid-template-columns: 5.2em 1fr auto; }
   .cat-diff { display: none; }
 }
+
+/* 도넛·여러 선 차트 */
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; flex: none; }
+.swatch.line { height: 3px; width: 14px; vertical-align: 3px; border-radius: 2px; }
+.donut { display: flex; flex-wrap: wrap; gap: 16px 28px; align-items: center; }
+.donut svg { flex: none; }
+.donut-label { fill: var(--muted); font-size: 11px; }
+.donut-value { fill: var(--text); font-size: 17px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.donut-legend { flex: 1; min-width: 220px; border-collapse: collapse; font-size: 0.86rem; }
+.donut-legend th { text-align: left; font-weight: 500; padding: 5px 8px 5px 0; white-space: nowrap; }
+.donut-legend td { text-align: right; padding: 5px 0 5px 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.donut-legend tr { cursor: default; }
+.donut-legend tr.dim { opacity: 0.4; }
+.ml-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; }
+.ml-legend button { border: none; background: none; padding: 4px 0; font: inherit; font-size: 0.82rem; color: var(--text); cursor: pointer; display: flex; align-items: center; }
+.ml-legend button.off { color: var(--muted); text-decoration: line-through; }
+.ml-legend button.off .swatch { opacity: 0.3; }
+.ml-tip .ml-row { display: flex; align-items: center; gap: 0; font-size: 0.8rem; }
+.ml-tip .ml-row b { margin-left: auto; padding-left: 14px; font-variant-numeric: tabular-nums; }
+.chart-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.range-inputs { display: flex; align-items: center; gap: 6px; }
+.range-inputs input { min-height: 36px; padding: 4px 8px; }
+.segmented button { white-space: nowrap; }
