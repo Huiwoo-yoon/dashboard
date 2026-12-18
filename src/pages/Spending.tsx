@@ -40,7 +40,7 @@ export default function Spending() {
   const [card, setCard] = useState<string | null>(null);
   const [day, setDay] = useState<number | null>(null);
   const [search, setSearch] = useState('');
-  const [uploading, setUploading] = useState(false);
+  const [open, setOpen] = useState<'upload' | 'manual' | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [shown, setShown] = useState(100);
@@ -73,8 +73,11 @@ export default function Spending() {
     setShown(100);
   }, [month, cat, card]);
 
+  const manualTx = useMemo(() => tx.filter((t) => !t.import_id).sort((a, b) => b.tx_date.localeCompare(a.tx_date)), [tx]);
   const cards = useMemo(() => [...new Set(tx.map((t) => t.card))].sort(), [tx]);
-  const byCard = useMemo(() => (card ? tx.filter((t) => t.card === card) : tx), [tx, card]);
+  // 세금 빼기를 고르면 이 화면의 모든 합계·그래프에서 세금 내역을 뺀다
+  const byCard = useMemo(() => tx.filter((t) => (!card || t.card === card) && (withTax || t.category !== TAX)), [tx, card, withTax]);
+  const hasTax = tx.some((t) => t.category === TAX);
   const ym = month ?? todaySeoul().slice(0, 7);
   const monthTx = byCard.filter((t) => t.tx_date.startsWith(ym));
   const prevTx = byCard.filter((t) => t.tx_date.startsWith(addMonth(ym, -1)));
@@ -135,7 +138,7 @@ export default function Spending() {
   };
 
   const top = cats.find((c) => c.name !== PENDING);
-  const taxAmount = cats.find((c) => c.name === TAX)?.amount ?? 0;
+  const taxAmount = sum(tx.filter((t) => t.category === TAX && (!card || t.card === card) && t.tx_date.startsWith(ym)));
   // 맥미니가 '기타'로 둔 것 (직접 '기타'로 고른 것은 빼고)
   const unsure = monthTx.filter((t) => t.category === '기타' && t.category_source !== 'user');
 
@@ -152,7 +155,7 @@ export default function Spending() {
 
   const pieSlices = (() => {
     const m = new Map<string, number>();
-    for (const c of cats) if (withTax || c.name !== TAX) m.set(groupName(c.name), (m.get(groupName(c.name)) ?? 0) + c.amount);
+    for (const c of cats) m.set(groupName(c.name), (m.get(groupName(c.name)) ?? 0) + c.amount);
     return lineNames.filter((n) => m.has(n)).map((n) => ({ name: n, value: m.get(n)!, color: colorOf(n) }));
   })();
   // 선 차트는 내역이 있는 첫 달부터
@@ -170,14 +173,46 @@ export default function Spending() {
         title="지출"
         subtitle="카드사 이용내역 엑셀을 올리면 분류별로 정리합니다"
         right={
-          <button className={`btn small${uploading ? ' primary' : ''}`} onClick={() => setUploading((v) => !v)}>
-            {uploading ? '닫기' : <><Icon name="plus" size={16} /> 엑셀 올리기</>}
-          </button>
+          <div className="row" style={{ gap: 6 }}>
+            <button className={`btn small${open === 'manual' ? ' primary' : ''}`} onClick={() => setOpen(open === 'manual' ? null : 'manual')}>
+              {open === 'manual' ? '닫기' : <><Icon name="plus" size={16} /> 직접 입력</>}
+            </button>
+            <button className={`btn small${open === 'upload' ? ' primary' : ''}`} onClick={() => setOpen(open === 'upload' ? null : 'upload')}>
+              {open === 'upload' ? '닫기' : <><Icon name="plus" size={16} /> 엑셀 올리기</>}
+            </button>
+          </div>
         }
       />
       <ErrorBanner error={error} onClose={() => setError(null)} />
 
-      {uploading && (
+      {open === 'manual' && (
+        <Panel title="직접 입력" subtitle="엑셀에 없거나 읽지 못한 내역, 현금으로 쓴 것을 넣습니다. 취소·환불은 금액 앞에 −.">
+          <ManualAdd
+            knownCards={cards}
+            onError={setError}
+            onAdded={async (m) => {
+              await reload();
+              if (m) setMonth(m);
+            }}
+          />
+          {manualTx.length > 0 && (
+            <>
+              <h3 className="sub-title">직접 넣은 내역</h3>
+              <ul className="tx-list manual-list">
+                {manualTx.slice(0, 30).map((t) => (
+                  <li key={t.id}>
+                    <span className="tx-date">{Number(t.tx_date.slice(5, 7))}/{Number(t.tx_date.slice(8, 10))}</span>
+                    <span className="tx-main"><span className="ellipsis">{t.merchant}</span><small className="muted">{t.card} · {t.category}</small></span>
+                    <span className="tx-amt">{won(t.amount)}<button className="link-btn small" onClick={() => onDeleteTx(t)}>지우기</button></span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </Panel>
+      )}
+
+      {open === 'upload' && (
         <UploadPanel
           imports={imports}
           knownCards={cards}
@@ -196,7 +231,10 @@ export default function Spending() {
         <Panel>
           <EmptyState>
             아직 올린 내역이 없습니다.
-            <button className="btn primary" onClick={() => setUploading(true)}>엑셀 올리기</button>
+            <div className="row" style={{ gap: 6 }}>
+              <button className="btn primary" onClick={() => setOpen('upload')}>엑셀 올리기</button>
+              <button className="btn" onClick={() => setOpen('manual')}>직접 입력</button>
+            </div>
           </EmptyState>
         </Panel>
       ) : (
@@ -215,15 +253,22 @@ export default function Spending() {
                 ))}
               </div>
             )}
+            {hasTax && (
+              <div className="segmented" role="tablist" aria-label="세금">
+                <button role="tab" aria-selected={withTax} className={withTax ? 'active' : ''} onClick={() => setWithTax(true)}>세금 포함</button>
+                <button role="tab" aria-selected={!withTax} className={!withTax ? 'active' : ''} onClick={() => setWithTax(false)}>세금 빼기</button>
+              </div>
+            )}
           </div>
 
           <div className="stats">
-            <StatTile label="총지출" value={short(total)} foot={prevTotal ? <span className={tone(total - prevTotal)}>전월 대비 {signed(total - prevTotal)}</span> : `${monthTx.length}건`} />
+            <StatTile label={withTax ? '총지출' : '총지출 (세금 뺌)'} value={short(total)} foot={prevTotal ? <span className={tone(total - prevTotal)}>전월 대비 {signed(total - prevTotal)}</span> : `${monthTx.length}건`} />
             <StatTile label="건수" value={`${monthTx.filter((t) => t.amount > 0).length}건`} foot={monthTx.some((t) => t.amount < 0) ? `취소 ${monthTx.filter((t) => t.amount < 0).length}건 포함 계산` : '결제 기준'} />
             <StatTile label="하루 평균" value={short(Math.round(total / daysIn(ym)))} foot={`${daysIn(ym)}일 기준`} />
             <StatTile label="가장 많이 쓴 곳" value={top ? top.name : '—'} foot={top && total ? `${short(top.amount)} · ${Math.round((top.amount / total) * 100)}%` : undefined} />
           </div>
 
+          {!withTax && taxAmount !== 0 && <p className="panel-note" style={{ marginTop: -6, marginBottom: 12 }}>이 달 세금 {won(taxAmount)}은 모든 합계·그래프에서 뺐습니다.</p>}
           {waiting && <p className="panel-note" style={{ marginTop: -6, marginBottom: 12 }}>맥미니가 분류하는 중입니다 (보통 1~2분). 화면은 저절로 바뀝니다.</p>}
 
           {unsure.length > 0 && (
@@ -296,17 +341,8 @@ export default function Spending() {
               <Panel
                 title="분류 비중"
                 subtitle={`${ymLabel(ym)}${card ? ` · ${card}` : ''} · 많이 쓰는 ${palette.size}개 분류 외에는 '그 외'로 묶음`}
-                right={
-                  taxAmount !== 0 ? (
-                    <div className="segmented" role="tablist" aria-label="세금">
-                      <button role="tab" aria-selected={withTax} className={withTax ? 'active' : ''} onClick={() => setWithTax(true)}>세금 포함</button>
-                      <button role="tab" aria-selected={!withTax} className={!withTax ? 'active' : ''} onClick={() => setWithTax(false)}>세금 빼기</button>
-                    </div>
-                  ) : undefined
-                }
               >
-                <Donut slices={pieSlices} format={short} center={{ label: withTax ? '총지출' : '세금 뺀 지출', value: short(withTax ? total : total - taxAmount) }} />
-                {!withTax && <p className="panel-note">세금 {won(taxAmount)}은 비중에서 뺐습니다.</p>}
+                <Donut slices={pieSlices} format={short} center={{ label: withTax ? '총지출' : '세금 뺀 지출', value: short(total) }} />
               </Panel>
 
               {hasMonths > 1 && (
@@ -474,9 +510,6 @@ function UploadPanel({
         )}
         {done && <p className="ok-text small">{done}</p>}
 
-        <h3 className="sub-title">직접 추가</h3>
-        <p className="muted small" style={{ margin: 0 }}>엑셀에 없거나 읽지 못한 내역, 현금으로 쓴 것을 넣습니다.</p>
-        <ManualAdd knownCards={knownCards} onError={onError} onAdded={onSaved} />
 
         {imports.length > 0 && (
           <>
