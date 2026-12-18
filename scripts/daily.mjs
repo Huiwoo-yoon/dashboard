@@ -687,6 +687,61 @@ async function processImports() {
   }
 }
 
+// ---------- 지출 분류 ----------
+// 화면에서 올린 카드 내역 중 분류가 비어 있는 것을 채운다 (worker가 1분마다 확인).
+// 먼저 가맹점 규칙(화면에서 고친 것), 나머지는 Gemini. Gemini에는 가맹점 이름만 보낸다.
+// src/data/spendCategories.ts 와 같게 유지
+const SPEND_CATEGORIES = ['식료품', '외식·카페', '교통', '자동차·주유', '주거·공과금', '통신·구독', '생활·쇼핑', '의류·미용', '의료·건강', '교육·도서', '여가·문화', '여행', '경조사·선물', '기부', '보험·금융', '기타'];
+
+async function categorizeSpending() {
+  const todo = await q(db.from('dash_spend_tx').select('id, user_id, merchant').is('category', null).order('created_at').limit(300));
+  if (!todo.length) return;
+  const t0 = Date.now();
+  const users = [...new Set(todo.map((t) => t.user_id))];
+  const rules = await q(db.from('dash_spend_rules').select('user_id, merchant, category').in('user_id', users));
+  const ruleOf = new Map(rules.map((r) => [`${r.user_id}|${r.merchant}`, r.category]));
+  const groups = new Map(); // "category|source" → ids
+  const add = (cat, src, id) => {
+    const k = `${cat}|${src}`;
+    groups.set(k, [...(groups.get(k) ?? []), id]);
+  };
+  const rest = [];
+  for (const t of todo) {
+    const c = ruleOf.get(`${t.user_id}|${t.merchant}`);
+    if (c) add(c, 'rule', t.id);
+    else rest.push(t);
+  }
+  const merchants = [...new Set(rest.map((t) => t.merchant))];
+  const picked = new Map();
+  for (let i = 0; i < merchants.length; i += 120) {
+    const batch = merchants.slice(i, i + 120);
+    const out = await gemini(
+      `한국 카드 사용 내역의 가맹점 이름을 보고 지출 분류를 하나씩 골라라.
+분류: ${SPEND_CATEGORIES.join(', ')}
+- 마트·편의점·시장·식품 온라인몰은 식료품, 식당·배달·카페·베이커리는 외식·카페.
+- 대중교통·택시·KTX·주차는 교통, 주유·정비·세차·통행료는 자동차·주유.
+- 쿠팡·네이버페이처럼 무엇을 샀는지 모르는 결제는 생활·쇼핑.
+- 항공·호텔·숙박·여행사는 여행. 영화·공연·운동시설·게임·취미는 여가·문화.
+- 확신이 없으면 기타.
+가맹점 (번호: 이름):
+${batch.map((m, j) => `${j}: ${m}`).join('\n')}`,
+      {
+        type: 'ARRAY',
+        items: { type: 'OBJECT', properties: { i: { type: 'INTEGER' }, category: { type: 'STRING', enum: SPEND_CATEGORIES } }, required: ['i', 'category'] },
+      },
+      { temperature: 0 },
+    );
+    for (const o of out) if (batch[o.i] && SPEND_CATEGORIES.includes(o.category)) picked.set(batch[o.i], o.category);
+  }
+  for (const t of rest) add(picked.get(t.merchant) ?? '기타', 'ai', t.id);
+  for (const [k, ids] of groups) {
+    const [category, category_source] = k.split('|');
+    // 그 사이 화면에서 직접 고친 것은 건드리지 않는다
+    await q(db.from('dash_spend_tx').update({ category, category_source }).in('id', ids).is('category', null));
+  }
+  log(`[spend] ${todo.length}건 분류 (규칙 ${todo.length - rest.length} · AI ${rest.length}, ${((Date.now() - t0) / 1000).toFixed(0)}초)`);
+}
+
 /** 계속 돌면서 1분마다 붙여넣기 대기열 확인 (launchd KeepAlive) */
 async function runWorker() {
   log(`[worker] 시작 (모델 ${ENV.GEMINI_PARSE_MODEL})`);
@@ -695,6 +750,7 @@ async function runWorker() {
   for (;;) {
     try {
       await processImports();
+      await categorizeSpending();
       wait = 60000;
     } catch (e) {
       // DB가 안 될 때는 2분, 4분, 8분 … 최대 10분까지 늘린다
