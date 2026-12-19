@@ -10,6 +10,8 @@ export interface FinAccount {
   note: string | null;
   sort_order: number;
   archived: boolean;
+  /** null = 본인. 값이 있으면 그 가족의 자산 (본인 합계·인사이트에는 넣지 않는다) */
+  owner: string | null;
 }
 
 export interface FinBalance {
@@ -47,7 +49,7 @@ export interface FinInsight {
   created_at: string | null;
 }
 
-const ACC_COLS = 'id, category, name, kind, note, sort_order, archived';
+const ACC_COLS = 'id, category, name, kind, note, sort_order, archived, owner';
 const MONTH_COLS = 'month, income, expense, reserve_target, items, memo';
 
 const ok = <T>(r: { data: T | null; error: unknown }): T => {
@@ -77,12 +79,16 @@ export async function deleteAccount(id: string): Promise<void> {
   ok(await supabase.from('dash_fin_accounts').delete().eq('id', id));
 }
 
-/** 한 달 치 저장: 금액이 있는 항목은 upsert, 비운 항목은 그 달 기록을 지운다 */
-export async function saveMonth(month: string, amounts: Record<string, number | null>, flow: Omit<FinMonth, 'month'>): Promise<void> {
+/** 한 달 치 금액 저장: 금액이 있는 항목은 upsert, 비운 항목은 그 달 기록을 지운다 */
+export async function saveBalances(month: string, amounts: Record<string, number | null>): Promise<void> {
   const set = Object.entries(amounts).filter(([, v]) => v != null).map(([account_id, amount]) => ({ account_id, month, amount: amount!, updated_at: new Date().toISOString() }));
   const cleared = Object.entries(amounts).filter(([, v]) => v == null).map(([id]) => id);
   if (set.length) ok(await supabase.from('dash_fin_balances').upsert(set, { onConflict: 'account_id,month' }));
   if (cleared.length) ok(await supabase.from('dash_fin_balances').delete().eq('month', month).in('account_id', cleared));
+}
+
+export async function saveMonth(month: string, amounts: Record<string, number | null>, flow: Omit<FinMonth, 'month'>): Promise<void> {
+  await saveBalances(month, amounts);
   const { data: auth } = await supabase.auth.getUser();
   ok(await supabase.from('dash_fin_months').upsert({ user_id: auth.user!.id, month, ...flow, updated_at: new Date().toISOString() }, { onConflict: 'user_id,month' }));
 }

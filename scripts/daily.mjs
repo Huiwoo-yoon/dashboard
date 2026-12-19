@@ -909,12 +909,14 @@ ${workoutLines.join('\n')}
 // ---------- 자산 인사이트 ----------
 // Gemini에는 분류별 합계와 월별 수입·지출 숫자만 보낸다. 항목 이름(부동산·증권사·대출 상품), 지출 내역 이름, 메모는 보내지 않는다.
 async function runFinance(userId, force) {
-  const [accounts, balances, months, rows] = await Promise.all([
-    q(db.from('dash_fin_accounts').select('id, category, kind').eq('user_id', userId)),
+  const [accounts, allBalances, months, rows] = await Promise.all([
+    q(db.from('dash_fin_accounts').select('id, category, kind').eq('user_id', userId).is('owner', null)), // 가족 자산은 빼고 본인 것만
     q(db.from('dash_fin_balances').select('account_id, month, amount').eq('user_id', userId).order('month')),
     q(db.from('dash_fin_months').select('month, income, expense, reserve_target').eq('user_id', userId).order('month')),
     q(db.from('dash_fin_insights').select('*').eq('user_id', userId)),
   ]);
+  const mine = new Set(accounts.map((a) => a.id));
+  const balances = allBalances.filter((b) => mine.has(b.account_id));
   const row = rows[0];
   const stamp = createHash('sha1').update(JSON.stringify([accounts, balances, months])).digest('hex');
   const requested = row?.requested_at && (!row.created_at || row.requested_at > row.created_at);

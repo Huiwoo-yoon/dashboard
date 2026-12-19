@@ -4,6 +4,7 @@ import {
   deleteAccount,
   loadFinance,
   requestFinInsight,
+  saveBalances,
   saveMonth,
   updateAccount,
   type FinAccount,
@@ -84,6 +85,8 @@ export default function Finance() {
   const [balances, setBalances] = useState<FinBalance[]>([]);
   const [months, setMonths] = useState<FinMonth[]>([]);
   const [insight, setInsight] = useState<FinInsight | null>(null);
+  const [family, setFamily] = useState<{ accounts: FinAccount[]; balances: FinBalance[] }>({ accounts: [], balances: [] });
+  const [who, setWho] = useState<string | null>(null); // null = 본인
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
@@ -95,8 +98,12 @@ export default function Finance() {
 
   const reload = () =>
     loadFinance().then((d) => {
-      setAccounts(d.accounts);
-      setBalances(d.balances);
+      // 가족 자산은 처음부터 따로 둔다 (본인 합계·입력 화면에 섞이지 않도록)
+      const others = d.accounts.filter((a) => a.owner);
+      const otherIds = new Set(others.map((a) => a.id));
+      setAccounts(d.accounts.filter((a) => !a.owner));
+      setBalances(d.balances.filter((b) => !otherIds.has(b.account_id)));
+      setFamily({ accounts: others, balances: d.balances.filter((b) => otherIds.has(b.account_id)) });
       setMonths(d.months);
       setInsight(d.insight);
     });
@@ -187,6 +194,26 @@ export default function Finance() {
     }
   };
 
+  const owners = [...new Set(family.accounts.map((a) => a.owner!))];
+  const ownerTabs = owners.length > 0 && (
+    <div className="segmented owner-tabs" role="tablist" aria-label="누구의 자산">
+      {[null, ...owners].map((o) => (
+        <button key={o ?? ''} role="tab" aria-selected={who === o} className={who === o ? 'active' : ''} onClick={() => setWho(o)}>{o ?? '내 자산'}</button>
+      ))}
+    </div>
+  );
+
+  if (who) {
+    return (
+      <div>
+        <PageHeader eyebrow="Finance" title="자산" subtitle={`${who} 자산 · 내 순자산에는 넣지 않습니다`} />
+        <ErrorBanner error={error} onClose={() => setError(null)} />
+        {ownerTabs}
+        <PersonAssets key={who} accounts={family.accounts.filter((a) => a.owner === who)} balances={family.balances} onError={setError} onSaved={reload} />
+      </div>
+    );
+  }
+
   return (
     <div>
       <PageHeader
@@ -200,6 +227,7 @@ export default function Finance() {
         }
       />
       <ErrorBanner error={error} onClose={() => setError(null)} />
+      {ownerTabs}
 
       {editing && (
         <MonthEditor
@@ -641,5 +669,112 @@ function MonthEditor({
         </div>
       </form>
     </Panel>
+  );
+}
+
+// ---------- 가족 자산: 항목별 금액과 변동 그래프만 ----------
+function PersonAssets({
+  accounts,
+  balances,
+  onError,
+  onSaved,
+}: {
+  accounts: FinAccount[];
+  balances: FinBalance[];
+  onError: (m: string) => void;
+  onSaved: () => Promise<void>;
+}) {
+  const [month, setMonth] = useState(monthOf(todaySeoul()));
+  const [amounts, setAmounts] = useState<Record<string, string>>({});
+  const [period, setPeriod] = useState<Exclude<Period, 'custom'>>('all');
+  const [saving, setSaving] = useState(false);
+
+  const at = (id: string, m: string | undefined) => balances.find((b) => b.account_id === id && b.month === m)?.amount ?? null;
+  const ids = new Set(accounts.map((a) => a.id));
+  const allMonths = [...new Set(balances.filter((b) => ids.has(b.account_id)).map((b) => b.month))].sort();
+  const totalAt = (m: string) => accounts.reduce((t, a) => t + (at(a.id, m) ?? 0), 0);
+  const last = fromEnd(allMonths, 1);
+  const prev = fromEnd(allMonths, 2);
+  const before = fromEnd(allMonths.filter((m) => m < month), 1);
+  const has = allMonths.includes(month);
+
+  // 달을 고르면 그 달 기록을 채운다
+  useEffect(() => {
+    setAmounts(Object.fromEntries(balances.filter((b) => b.month === month).map((b) => [b.account_id, b.amount.toLocaleString('ko-KR')])));
+  }, [month, balances]);
+
+  const shown = period === 'all' ? allMonths : allMonths.slice(period === '6m' ? -6 : -12);
+  const lines = [
+    { name: '합계', color: 'var(--series-1)', values: shown.map(totalAt) },
+    ...accounts.map((a, i) => ({ name: a.name, color: `var(--series-${i + 2})`, values: shown.map((m) => at(a.id, m)) })),
+  ];
+  const change = (now: number, was: number) => <span className={tone(now - was)}>전월 대비 {signed(now - was)}</span>;
+
+  const onSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await saveBalances(month, Object.fromEntries(accounts.map((a) => [a.id, parseWon(amounts[a.id] ?? '')])));
+      await onSaved();
+    } catch (err) {
+      onError(errMsg(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <>
+      {last && (
+        <div className="stats">
+          <StatTile label={`합계 (${monthLabel(last)})`} value={short(totalAt(last))} foot={prev && change(totalAt(last), totalAt(prev))} />
+          {accounts.map((a) => {
+            const now = at(a.id, last);
+            const was = at(a.id, prev);
+            return <StatTile key={a.id} label={a.name} value={now != null ? short(now) : '—'} foot={now != null && was != null && change(now, was)} />;
+          })}
+        </div>
+      )}
+
+      <Panel title="변동 그래프" subtitle="이름을 눌러 선 끄기/켜기">
+        {last ? (
+          <>
+            <div className="segmented" role="tablist" aria-label="기간">
+              {([['6m', '6개월'], ['1y', '1년'], ['all', '전체']] as const).map(([k, l]) => (
+                <button key={k} role="tab" aria-selected={period === k} className={period === k ? 'active' : ''} onClick={() => setPeriod(k)}>{l}</button>
+              ))}
+            </div>
+            <MultiLineChart xs={shown.map(monthSec)} series={lines} format={short} xLabel={secLabel} />
+          </>
+        ) : (
+          <EmptyState>아래에서 첫 달 금액을 입력하면 그래프가 시작됩니다.</EmptyState>
+        )}
+      </Panel>
+
+      <Panel title="한 달 입력" subtitle={has ? '이미 입력한 달입니다. 고쳐서 저장하세요. 모두 비우면 그 달 기록이 지워집니다.' : '그 달의 평가액을 원 단위로 적습니다.'}>
+        <form className="add-form" onSubmit={onSubmit}>
+          <label className="field-label">
+            기준 달
+            <input type="month" required value={month.slice(0, 7)} onChange={(e) => e.target.value && setMonth(`${e.target.value}-01`)} />
+          </label>
+          <div className="fin-inputs">
+            {accounts.map((a) => {
+              const was = at(a.id, before);
+              return (
+                <div key={a.id} className="fin-input">
+                  <label className="field-label">
+                    {a.name}
+                    <input inputMode="numeric" value={amounts[a.id] ?? ''} placeholder={was != null ? `지난 기록 ${was.toLocaleString('ko-KR')}` : '금액'} onChange={(e) => setAmounts({ ...amounts, [a.id]: typeWon(e.target.value) })} />
+                  </label>
+                </div>
+              );
+            })}
+          </div>
+          <div className="row" style={{ justifyContent: 'flex-end' }}>
+            <button className="btn primary" disabled={saving || (!has && !accounts.some((a) => amounts[a.id]))}>{saving ? '저장 중…' : '저장'}</button>
+          </div>
+        </form>
+      </Panel>
+    </>
   );
 }

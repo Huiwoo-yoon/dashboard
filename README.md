@@ -23,6 +23,7 @@ GitHub Pages에 올리는 개인 대시보드. 홈(앱 서랍)은 누구나 볼 
    - 건강 탭: `supabase/004_health.sql` 실행 (키·체중 기록, 주간 건강 리포트 테이블).
    - 붙여넣기·가족별: `supabase/006_health_import.sql` 실행 (가족별 기본 정보·인사이트, 붙여넣은 원문 대기열).
    - 자산 탭: `supabase/007_finance.sql` 실행 (자산 항목·월별 금액, 월별 수입·지출, 자산 AI 인사이트).
+   - 가족 자산 탭: `supabase/009_finance_owner.sql` 실행 후 `dash_fin_accounts`에 `owner`(탭 이름)를 넣은 항목을 추가하면 자산 화면에 그 이름의 탭이 생깁니다. 본인 순자산·AI 인사이트에는 넣지 않습니다.
    - 지출 탭: `supabase/008_spending.sql` 실행 (카드 이용내역, 가맹점별 분류 규칙). 엑셀은 브라우저에서만 읽고 날짜·가맹점·금액만 저장합니다.
    - 관리 탭: `supabase/005_manage.sql` 실행 (건강 메모·검진 인사이트, 차량·점검 항목·정비 이력). 건강검진 기록은 같은 프로젝트의 Health log 앱(Health_record_manager) 테이블을 그 앱의 RLS로 **읽기만** 합니다.
    - (선택) 운동 루틴 초기값: `supabase/seed_routine.local.sql`의 이메일을 바꿔 실행. 건강 정보가 들어 있어 git에서 제외된 파일입니다.
