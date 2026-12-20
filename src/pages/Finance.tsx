@@ -3,6 +3,7 @@ import {
   addAccount,
   deleteAccount,
   loadFinance,
+  loadFinInsight,
   requestFinInsight,
   saveBalances,
   saveFlow,
@@ -19,6 +20,7 @@ import { PageHeader, ErrorBanner, EmptyState, Panel, StatTile, errMsg } from '..
 import { LineChart } from '../components/LineChart';
 import { MultiLineChart } from '../components/MultiLineChart';
 import { Donut } from '../components/Donut';
+import { FinanceChat } from '../components/FinanceChat';
 import { Icon } from '../components/Icon';
 
 const KIND_LABEL: Record<FinKind, string> = { real_estate: '부동산', financial: '금융자산', debt: '대출' };
@@ -187,6 +189,15 @@ export default function Finance() {
 
   const pending = !!insight?.requested_at && (!insight.created_at || insight.requested_at > insight.created_at);
   const ins = insight?.insight ?? null;
+
+  // 분석을 기다리는 동안만 다시 읽는다
+  useEffect(() => {
+    if (!pending) return;
+    const t = setInterval(() => {
+      if (!document.hidden) loadFinInsight().then(setInsight).catch(() => {});
+    }, 10000);
+    return () => clearInterval(t);
+  }, [pending]);
 
   const onRequest = async () => {
     try {
@@ -407,9 +418,9 @@ export default function Finance() {
           <Panel
             title="AI 인사이트"
             subtitle={insight?.created_at ? `${new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(insight.created_at))} 분석 · 기록의 흐름 정리이며 투자 조언이 아닙니다` : '기록의 흐름 정리이며 투자 조언이 아닙니다'}
-            right={<button className="btn small" onClick={onRequest} disabled={pending}>{pending ? '분석 대기 중' : '다시 분석'}</button>}
+            right={<button className="btn small" onClick={onRequest} disabled={pending}>{pending ? '분석 중…' : ins ? '다시 분석' : '분석하기'}</button>}
           >
-            {pending && <p className="panel-note">맥미니가 30분 안에 분석합니다.</p>}
+            {pending && <p className="panel-note">1~2분 안에 여기에 나타납니다.</p>}
             {ins ? (
               <>
                 <p className="insight"><strong>{ins.headline}</strong></p>
@@ -429,8 +440,9 @@ export default function Finance() {
                 )}
               </>
             ) : (
-              !pending && <p className="muted small">입력하면 맥미니가 30분 안에 자동으로 분석합니다.</p>
+              !pending && <p className="muted small">'분석하기'를 누르면 그때만 분석합니다.</p>
             )}
+            {ins && <FinanceChat onError={setError} />}
           </Panel>
         </>
       )}

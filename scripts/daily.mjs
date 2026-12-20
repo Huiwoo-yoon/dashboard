@@ -6,8 +6,8 @@
 //   node scripts/daily.mjs market  경제 동향: 관심 종목 시세·차트 갱신 (--missing: 새로 추가된 종목만)
 //   node scripts/daily.mjs health  주간 건강 리포트: 지난 월~일 식단·운동·체중 평가 (매주 월요일, --week 2026-11-09 로 특정 주)
 //   node scripts/daily.mjs checkup 건강검진 AI 인사이트 (기록·메모가 바뀌었거나 화면에서 요청했을 때만, 30분마다 확인. --force: 무조건)
-//   node scripts/daily.mjs worker  계속 돌며 1분마다 붙여넣은 검사 결과·아플 때 메모를 AI로 정리 (launchd KeepAlive)
-//   node scripts/daily.mjs finance 자산 AI 인사이트 (기록이 바뀌었거나 화면에서 요청했을 때만, 30분마다 확인. --force: 무조건)
+//   node scripts/daily.mjs worker  계속 돌며 1분마다 확인: 붙여넣은 검사 결과·아플 때 메모 정리, 지출 분류, 자산 분석 요청·질문 (launchd KeepAlive)
+//   node scripts/daily.mjs finance 자산 AI 인사이트를 지금 바로 (정해진 일정 없음. 평소에는 화면의 '다시 분석'을 worker가 처리)
 //   node scripts/daily.mjs watchdog DB가 멈췄는지 확인하고 멈췄으면 Supabase 프로젝트 재시작 (10분마다)
 //   node scripts/daily.mjs all
 // 설정: scripts/.env.local (git에 올라가지 않음) — 아래 ENV 항목 참고
@@ -748,14 +748,21 @@ async function runWorker() {
   log(`[worker] 시작 (모델 ${ENV.GEMINI_PARSE_MODEL})`);
   // 무료 인스턴스 메모리가 빠듯해서 자주 두드리지 않는다 (2026-11-16 Disk IO 소진 장애)
   let wait = 60000;
+  let lastFull = 0;
+  let chatUntil = 0; // 대화가 오가는 5분 동안은 질문만 10초마다 확인
   for (;;) {
     try {
-      await processImports();
-      await categorizeSpending();
-      wait = 60000;
+      if (await answerFinChat()) chatUntil = Date.now() + 5 * 60000;
+      if (Date.now() - lastFull >= 55000) {
+        await processImports();
+        await categorizeSpending();
+        await runFinanceRequests();
+        lastFull = Date.now();
+      }
+      wait = Date.now() < chatUntil ? 10000 : 60000;
     } catch (e) {
       // DB가 안 될 때는 2분, 4분, 8분 … 최대 10분까지 늘린다
-      wait = Math.min(wait * 2, 10 * 60000);
+      wait = Math.min(Math.max(wait, 60000) * 2, 10 * 60000);
       log(`[worker] 오류: ${String(e.message).slice(0, 200)} — ${wait / 1000}초 뒤 다시`);
     }
     await sleep(wait);
@@ -908,23 +915,24 @@ ${workoutLines.join('\n')}
 
 // ---------- 자산 인사이트 ----------
 // Gemini에는 분류별 합계와 월별 수입·지출 숫자만 보낸다. 항목 이름(부동산·증권사·대출 상품), 지출 내역 이름, 메모는 보내지 않는다.
-async function runFinance(userId, force) {
-  const [accounts, allBalances, months, rows] = await Promise.all([
+/** 분석과 질문 답변에 함께 쓰는 숫자 요약. 기록이 없으면 null */
+async function financeFacts(userId) {
+  const [accounts, allBalances, months] = await Promise.all([
     q(db.from('dash_fin_accounts').select('id, category, kind').eq('user_id', userId).is('owner', null)), // 가족 자산은 빼고 본인 것만
     q(db.from('dash_fin_balances').select('account_id, month, amount').eq('user_id', userId).order('month')),
     q(db.from('dash_fin_months').select('month, income, expense, reserve_target').eq('user_id', userId).order('month')),
-    q(db.from('dash_fin_insights').select('*').eq('user_id', userId)),
   ]);
   const mine = new Set(accounts.map((a) => a.id));
   const balances = allBalances.filter((b) => mine.has(b.account_id));
-  const row = rows[0];
-  const stamp = createHash('sha1').update(JSON.stringify([accounts, balances, months])).digest('hex');
-  const requested = row?.requested_at && (!row.created_at || row.requested_at > row.created_at);
-  if (!requested && !force && (!balances.length || row?.source_stamp === stamp)) return; // 할 일 없음
-  log(`[finance] 분석 시작 (${requested ? '화면에서 요청' : force ? '수동' : '기록 변경'})`);
+  if (!balances.length && !months.length) return null;
 
   const acc = Object.fromEntries(accounts.map((a) => [a.id, a]));
-  const man = (v) => Math.round(v / 10000); // 만원 단위
+  // '3억 177만원'처럼 풀어서 보낸다 (30177만원으로 보내면 모델이 자릿수를 틀린다)
+  const man = (v) => {
+    const n = Math.abs(Math.round(v / 10000));
+    const [e, m] = [Math.floor(n / 10000), n % 10000];
+    return `${v < 0 && n ? '-' : ''}${[e && `${e}억`, (m || !e) && `${m.toLocaleString('ko-KR')}만`].filter(Boolean).join(' ')}원`;
+  };
   const byMonth = {};
   for (const b of balances) {
     const a = acc[b.account_id];
@@ -947,21 +955,29 @@ async function runFinance(userId, force) {
     if (counted) cum += bal;
     return `${f.month.slice(0, 7)}: 수입 ${f.income != null ? man(f.income) : '-'}, 전월 지출 ${f.expense != null ? man(f.expense) : '-'}, 적립 목표 ${f.reserve_target != null ? man(f.reserve_target) : '-'}, balance ${bal != null ? man(bal) : '-'}, 잔액 ${counted ? man(cum) : '-'}`;
   });
+  return `월별 자산 (분류별 합계):
+${assetLines.join('\n') || '없음'}
 
-  const prompt = `너는 가계 재무 기록을 정리해 주는 도우미다. 한 사람의 월별 자산과 수입·지출 기록을 보고 한국어로 인사이트를 써라.
-원칙:
-- 기록에서 보이는 사실과 흐름만 말하라: 순자산·금융자산 추이, 어느 분류가 늘고 줄었는지, 저축 여력(잔액), 지출 변화, 적립 목표 대비 진행, 대출 잔액 변화, 자산 쏠림.
+월별 수입·지출 (balance = 수입 − 전월 지출 − 적립 목표, 잔액 = balance 누적이며 2027-01부터 0에서 다시 시작. 음수면 그만큼 모자란 것):
+${flowLines.join('\n') || '없음'}`;
+}
+
+const FIN_RULES = `- 기록에서 보이는 사실과 흐름만 말하라: 순자산·금융자산 추이, 어느 분류가 늘고 줄었는지, 저축 여력(잔액), 지출 변화, 적립 목표 대비 진행, 대출 잔액 변화, 자산 쏠림.
 - 자산 변화가 새로 넣은 돈 때문인지 가격 변동 때문인지는 수입·잔액과 비교해 추정할 수 있을 때만, 추정이라고 밝혀 말하라.
 - 특정 종목·상품을 사거나 팔라는 말, 시장 전망, 수익률 예측은 하지 마라. 투자 조언이 아니다.
 - 부동산은 직접 적은 시세라 오차가 크다는 점을 감안하라.
 - 기록에 없는 것은 지어내지 마라. '-'는 아직 입력하지 않은 값이다 (지출은 전달 말, 자산은 5일경, 수입은 15일경에 적는다). 0이나 문제로 보지 마라.
-- 금액은 만원 단위다. 답할 때는 '1억 2,300만원'처럼 읽기 쉽게 써라.
+- 금액은 기록에 적힌 자릿수 그대로 '1억 2,300만원'처럼 써라. 억 단위를 빠뜨리지 마라.`;
 
-월별 자산 (분류별 합계, 만원):
-${assetLines.join('\n')}
+async function runFinance(userId) {
+  const facts = await financeFacts(userId);
+  if (!facts) return;
+  log('[finance] 분석 시작');
+  const prompt = `너는 가계 재무 기록을 정리해 주는 도우미다. 한 사람의 월별 자산과 수입·지출 기록을 보고 한국어로 인사이트를 써라.
+원칙:
+${FIN_RULES}
 
-월별 수입·지출 (만원, balance = 수입 − 전월 지출 − 적립 목표, 잔액 = balance 누적이며 2027-01부터 0에서 다시 시작. 음수면 그만큼 모자란 것):
-${flowLines.join('\n') || '없음'}
+${facts}
 
 출력:
 - headline: 최근 자산·현금흐름 상태를 한 문장으로
@@ -983,13 +999,64 @@ ${flowLines.join('\n') || '없음'}
       next_month: { type: 'ARRAY', items: { type: 'STRING' } },
     },
     required: ['headline', 'points', 'next_month'],
-  });
+  }, { model: ENV.GEMINI_PARSE_MODEL });
   const { error } = await db.from('dash_fin_insights').upsert(
-    { user_id: userId, insight, source_stamp: stamp, created_at: new Date().toISOString() },
+    { user_id: userId, insight, created_at: new Date().toISOString() },
     { onConflict: 'user_id' },
   );
   if (error) throw error;
-  log(`[finance] 저장: ${insight.headline}`);
+  log('[finance] 저장');
+}
+
+/** 화면에서 '다시 분석'을 누른 것만 처리 (worker) */
+async function runFinanceRequests() {
+  const rows = await q(db.from('dash_fin_insights').select('user_id, requested_at, created_at').not('requested_at', 'is', null));
+  for (const r of rows) if (!r.created_at || r.requested_at > r.created_at) await runFinance(r.user_id);
+}
+
+/** 자산 화면의 질문에 답한다 (worker). 답한 질문이 있으면 true */
+async function answerFinChat() {
+  const waiting = await q(db.from('dash_fin_chat').select('id, user_id, question, created_at').is('answered_at', null).order('created_at').limit(5));
+  for (const c of waiting) {
+    const t0 = Date.now();
+    let result;
+    try {
+      const [facts, history, ins] = await Promise.all([
+        financeFacts(c.user_id),
+        q(db.from('dash_fin_chat').select('question, answer').eq('user_id', c.user_id).not('answer', 'is', null).lt('created_at', c.created_at).order('created_at', { ascending: false }).limit(8)),
+        q(db.from('dash_fin_insights').select('insight').eq('user_id', c.user_id)),
+      ]);
+      const out = await gemini(
+        `너는 가계 재무 기록을 함께 보는 도우미다. 아래 기록을 바탕으로 사용자의 질문에 한국어로 답하라.
+원칙:
+${FIN_RULES}
+- 질문에 바로 답하고, 근거가 된 달과 숫자를 들어라. 보통 2~5문장. 계산했다면 어떻게 계산했는지 짧게 보여라.
+- 기록으로 알 수 없으면 모른다고 하고 무엇이 있으면 알 수 있는지 말하라. 너에게는 분류별 합계만 있고 종목·계좌 이름, 지출 내역은 없다.
+- 무엇을 사거나 팔지 물으면 권하지 말고, 기록에서 보이는 비중과 흐름, 스스로 따져 볼 점을 설명하라.
+- 마크다운 기호(*, #, 표) 없이 평범한 글로 써라.
+
+오늘: ${todaySeoul()}
+
+${facts ?? '기록 없음'}
+
+최근 분석: ${ins[0]?.insight ? JSON.stringify(ins[0].insight) : '없음'}
+
+지금까지의 대화:
+${history.reverse().map((h) => `질문: ${h.question}\n답: ${h.answer}`).join('\n') || '없음'}
+
+질문: ${c.question}`,
+        { type: 'OBJECT', properties: { answer: { type: 'STRING' } }, required: ['answer'] },
+        { model: ENV.GEMINI_PARSE_MODEL },
+      );
+      result = { answer: out.answer };
+    } catch (e) {
+      log(`[chat] 실패: ${String(e.message).slice(0, 200)}`);
+      result = { error: '답을 만들지 못했습니다. 잠시 뒤 다시 물어봐 주세요.' }; // 같은 질문을 계속 다시 보내지 않는다
+    }
+    await q(db.from('dash_fin_chat').update({ ...result, answered_at: new Date().toISOString() }).eq('id', c.id));
+    log(`[chat] 답변 (${((Date.now() - t0) / 1000).toFixed(0)}초)`);
+  }
+  return waiting.length > 0;
 }
 
 // ---------- DB 감시 ----------
@@ -1059,13 +1126,13 @@ try {
     if ((cmd === 'market' || cmd === 'all') && !DRY) await runMarket(userId, process.argv.includes('--missing'));
     if (cmd === 'worker' && !DRY) await runWorker();
     if (cmd === 'checkup' && !DRY) await runCheckup(userId, process.argv.includes('--force'));
-    if (cmd === 'finance' && !DRY) await runFinance(userId, process.argv.includes('--force'));
+    if (cmd === 'finance' && !DRY) await runFinance(userId);
     if (cmd === 'health' && !DRY) {
       const i = process.argv.indexOf('--week');
       await runHealth(userId, i > 0 ? process.argv[i + 1] : null);
     }
   }
-  if (!(cmd === 'market' && process.argv.includes('--missing')) && !((cmd === 'checkup' || cmd === 'finance') && !process.argv.includes('--force')) && cmd !== 'watchdog') log('[done]', cmd);
+  if (!(cmd === 'market' && process.argv.includes('--missing')) && !(cmd === 'checkup' && !process.argv.includes('--force')) && cmd !== 'watchdog') log('[done]', cmd);
 } catch (e) {
   console.error(new Date().toISOString(), '[error]', e.message);
   process.exit(1);

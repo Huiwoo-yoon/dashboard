@@ -93,10 +93,39 @@ export async function saveFlow(month: string, flow: Omit<FinMonth, 'month'>): Pr
   ok(await supabase.from('dash_fin_months').upsert({ user_id: auth.user!.id, month, ...flow, updated_at: new Date().toISOString() }, { onConflict: 'user_id,month' }));
 }
 
-/** 화면의 '다시 분석' — 맥미니가 30분 안에 읽어 간다 */
+/** 화면의 '다시 분석' — 맥미니 worker가 1분마다 확인한다 */
 export async function requestFinInsight(): Promise<string> {
   const requested_at = new Date().toISOString();
   const { data: auth } = await supabase.auth.getUser();
   ok(await supabase.from('dash_fin_insights').upsert({ user_id: auth.user!.id, requested_at }, { onConflict: 'user_id' }));
   return requested_at;
+}
+
+export async function loadFinInsight(): Promise<FinInsight | null> {
+  return ok(await supabase.from('dash_fin_insights').select('insight, requested_at, created_at').maybeSingle());
+}
+
+// ---------- AI에게 질문 ----------
+export interface FinChat {
+  id: string;
+  question: string;
+  answer: string | null;
+  error: string | null;
+  created_at: string;
+  answered_at: string | null; // null = 답변 대기
+}
+
+const CHAT_COLS = 'id, question, answer, error, created_at, answered_at';
+
+/** 최근 30개를 오래된 것부터 */
+export async function listFinChat(): Promise<FinChat[]> {
+  return (ok<FinChat[]>(await supabase.from('dash_fin_chat').select(CHAT_COLS).order('created_at', { ascending: false }).limit(30)) ?? []).reverse();
+}
+
+export async function askFinChat(question: string): Promise<FinChat> {
+  return ok(await supabase.from('dash_fin_chat').insert({ question }).select(CHAT_COLS).single());
+}
+
+export async function clearFinChat(): Promise<void> {
+  ok(await supabase.from('dash_fin_chat').delete().not('answered_at', 'is', null));
 }
