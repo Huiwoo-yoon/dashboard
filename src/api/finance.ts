@@ -87,8 +87,8 @@ export async function saveBalances(month: string, amounts: Record<string, number
   if (cleared.length) ok(await supabase.from('dash_fin_balances').delete().eq('month', month).in('account_id', cleared));
 }
 
-export async function saveMonth(month: string, amounts: Record<string, number | null>, flow: Omit<FinMonth, 'month'>): Promise<void> {
-  await saveBalances(month, amounts);
+/** 한 달 치 수입·지출 저장. 자산 금액은 건드리지 않는다 (입력하는 날이 서로 다르다) */
+export async function saveFlow(month: string, flow: Omit<FinMonth, 'month'>): Promise<void> {
   const { data: auth } = await supabase.auth.getUser();
   ok(await supabase.from('dash_fin_months').upsert({ user_id: auth.user!.id, month, ...flow, updated_at: new Date().toISOString() }, { onConflict: 'user_id,month' }));
 }
